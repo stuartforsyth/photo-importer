@@ -1,0 +1,71 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+A GTK4/libadwaita desktop application for Linux (Fedora 44) that imports photos and RAW files from an SSD to a destination folder on the hard drive. Key features: thumbnail grid with multi-select, EXIF-based rename patterns, copy or move mode (user toggle), and optional SSD ejection on completion.
+
+## Tech Stack
+
+- **Language**: Python 3.12+
+- **GUI**: GTK4 + libadwaita via `PyGObject`
+- **RAW decoding**: `rawpy` (LibRaw bindings) — use `extract_thumb()` for fast embedded JPEG thumbnails
+- **Image processing**: `Pillow` for JPEG/PNG thumbnails
+- **EXIF metadata**: `exifread` (handles both JPEG and RAW)
+- **Device ejection**: `udisksctl power-off` via `subprocess`
+
+## System Dependencies (Fedora)
+
+```bash
+sudo dnf install python3-gobject gtk4 libadwaita python3-pip libraw-devel libjpeg-turbo-devel
+pip install rawpy Pillow exifread
+```
+
+## Running the App
+
+```bash
+python main.py
+```
+
+## Architecture
+
+```
+photo_importer/
+├── main.py                  # Entry point — creates Adw.Application and runs it
+├── app.py                   # Adw.Application subclass, signal wiring
+├── window.py                # Main Adw.ApplicationWindow, top-level layout
+├── widgets/
+│   ├── photo_grid.py        # Gtk.GridView + Gtk.MultiSelection over Gio.ListStore
+│   ├── source_chooser.py    # Source SSD/folder picker
+│   └── rename_panel.py      # Pattern editor with live preview token
+├── core/
+│   ├── scanner.py           # Recursively discovers media files on source path
+│   ├── metadata.py          # EXIF extraction — exifread for JPEG/TIFF, rawpy for RAW
+│   ├── thumbnailer.py       # Async thumbnail worker (threading.Thread pool → GLib.idle_add)
+│   ├── importer.py          # Copy/move logic with SHA-256 verification before delete
+│   ├── renamer.py           # Expands pattern tokens into final filename/path
+│   └── ejector.py           # Calls `udisksctl power-off -b <device>` to eject SSD
+└── models/
+    ├── photo.py             # PhotoFile dataclass: path, metadata dict, GdkPixbuf thumbnail
+    └── import_config.py     # Pattern string, destination path, copy/move flag
+```
+
+## Key Design Patterns
+
+**Async thumbnails**: Thumbnail generation runs in a `concurrent.futures.ThreadPoolExecutor`. Results are posted back to the GTK main loop via `GLib.idle_add(callback, pixbuf)`. Never update `Gio.ListStore` or GTK widgets directly from a worker thread.
+
+**RAW thumbnails**: Prefer `rawpy.imread(path).extract_thumb()` which extracts the camera-embedded JPEG — far faster than full demosaic. Fall back to a scaled full decode only if no embedded thumb exists.
+
+**GridView model**: Use `Gtk.MultiSelection` wrapping a `Gio.ListStore` of `PhotoFile` objects. The `Gtk.GridView` factory binds `GdkPixbuf` thumbnails to `Gtk.Picture` widgets. This gives virtual scrolling for free.
+
+**Pattern engine** (`renamer.py`): Supported tokens — `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}`, `{original}` (stem of original filename), `{sequence}` (zero-padded counter). Pattern can include `/` to create sub-folder hierarchy under the destination root.
+
+**Copy vs Move**: After a successful copy, verify with SHA-256 checksum comparison. Only delete the source file (move mode) after the hash matches. Show a warning dialog before any destructive delete.
+
+**Ejection**: Resolve the block device from the mount point by parsing `/proc/mounts`, then call `udisksctl power-off -b /dev/sdX`. Handle `udisksctl` not being available gracefully.
+
+## Supported File Extensions
+
+RAW: `.cr2 .cr3 .nef .nrw .arw .srf .sr2 .dng .orf .rw2 .pef .raf .rwl .mrw .3fr .fff .x3f .erf`
+Standard: `.jpg .jpeg .tif .tiff .png`
