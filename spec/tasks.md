@@ -4,6 +4,8 @@ Tasks are ordered by dependency. Each task must be complete (implementation + te
 
 Spec sign-off required before any coding begins: `requirements.md`, `design.md`, `ui.md`.
 
+**Spec sign-off:** ✅ 2026-06-13 — requirements.md, design.md, ui.md approved (includes video import + destination conflict policy).
+
 ---
 
 ## Phase 1 — Project Scaffold
@@ -24,20 +26,26 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 
 ## Phase 2 — Core Logic (no UI dependency)
 
-### TASK-02: `models.py` — data classes
+### TASK-02: `models.py` — data classes and enums
 **Refs:** design §2  
-**Deliverables:** `PhotoMetadata`, `PhotoFile`, `ImportConfig`, `ImportResult` dataclasses  
-**Tests:** instantiation, field defaults  
-**Acceptance criteria:** all fields match spec; `thumb_state` defaults to `"pending"`
+**Deliverables:** `PhotoMetadata`, `PhotoFile`, `ImportConfig`, `ImportResult`, `PlannedFile` dataclasses; `ConflictPolicy`, `FileResolution` enums  
+**Tests:** instantiation, field defaults, enum string values  
+**Acceptance criteria:**
+- All fields match spec; `thumb_state` defaults to `"pending"`; `is_video` defaults to `False`
+- `ImportResult` has `succeeded`, `skipped`, `failed`, `total_bytes`
+- `ConflictPolicy` includes `OVERWRITE_ALL`, `SKIP_ALL`, `KEEP_BOTH`, `DECIDE_EACH`
+- `FileResolution` includes `OVERWRITE`, `SKIP`, `KEEP_BOTH`
 
 ---
 
 ### TASK-03: `core/scanner.py`
-**Refs:** FR-03, FR-04, FR-05, design §3.1  
-**Deliverables:** `SUPPORTED_EXTENSIONS`, `scan(source)`  
+**Refs:** FR-03, FR-04, FR-05, FR-44, design §3.1  
+**Deliverables:** `PHOTO_EXTENSIONS`, `VIDEO_EXTENSIONS`, `SUPPORTED_EXTENSIONS`, `is_video(path)`, `scan(source)`  
 **Tests:**
 - Returns sorted list of matching files
 - Case-insensitive extension matching
+- Photo and video files both discovered in a single scan
+- `is_video()` returns True for each video extension, False for each photo extension
 - Ignores non-media files
 - Returns `[]` for non-existent path
 - Handles permission errors without raising
@@ -45,13 +53,14 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 ---
 
 ### TASK-04: `core/metadata.py`
-**Refs:** FR-08, FR-20, design §3.2  
+**Refs:** FR-08, FR-20, FR-46, design §3.2  
 **Deliverables:** `extract(path) -> PhotoMetadata`  
 **Tests:**
 - JPEG with full EXIF → correct datetime and camera model
 - JPEG with no EXIF → both fields `None`
 - Unreadable file → both fields `None`, no raise
 - RAW file with EXIF → correct datetime
+- Video file (`.mp4`, `.mov`) → both fields `None`, no read attempt (extraction is skipped)
 
 ---
 
@@ -93,31 +102,52 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 ---
 
 ### TASK-08: `core/importer.py`
-**Refs:** FR-28–FR-38, NFR-05, design §3.5, §6  
-**Deliverables:** `sha256(path)`, `run_import(photos, config, on_progress)`  
+**Refs:** FR-28–FR-38, FR-53, NFR-05, design §3.5, §6  
+**Deliverables:** `sha256(path)`, `run_import(plan, config, on_progress)`  
 **Tests:**
-- Copy: destination file created, source untouched
+- Copy with `OVERWRITE` resolution and no existing dest: file created, source untouched
+- Copy with `OVERWRITE` resolution and existing dest: dest replaced atomically via `.part` + `os.replace`
+- Copy with `KEEP_BOTH` resolution and existing dest: `_1` suffix used
+- Copy with `SKIP` resolution: dest untouched, source untouched (even in Move mode), recorded in `result.skipped`
+- `KEEP_BOTH` exhaustion: 999 collisions → recorded in `failed`, original dest untouched
 - Copy: SHA-256 verified
-- Move: source deleted after verified copy
-- Collision: `_1` suffix appended when dest exists
-- I/O error on copy: partial dest deleted, recorded in `failed`, import continues
-- Checksum mismatch: dest deleted, recorded in `failed`
-- `on_progress` called once per file with correct `current` count
-- Total bytes correctly summed in `ImportResult`
+- Move: source deleted only for transferred files (not Skip)
+- I/O error on copy: `.part` deleted, pre-existing dest untouched, recorded in `failed`, import continues
+- Checksum mismatch: `.part` deleted, pre-existing dest untouched, recorded in `failed`
+- `on_progress` called once per plan entry (transferred + skipped) with correct `current` count
+- Total bytes excludes skipped files
+
+---
+
+### TASK-08a: `core/conflicts.py`
+**Refs:** FR-36, FR-47–FR-50, FR-53, design §3.5a, §6  
+**Deliverables:** `build_plan(photos, config)`, `conflicts(plan)`, `apply_policy(plan, policy, per_file_decisions=None)`  
+**Tests:**
+- `build_plan`: every entry has a resolved `dest`; `exists` reflects filesystem state at call time
+- `build_plan`: intra-batch collision (two sources → same dest) → second entry gets `_1` suffix regardless of any future policy
+- `conflicts`: returns exactly the entries with `exists == True`
+- `apply_policy(OVERWRITE_ALL)`: every conflict's resolution becomes `OVERWRITE`
+- `apply_policy(SKIP_ALL)`: every conflict's resolution becomes `SKIP`
+- `apply_policy(KEEP_BOTH)`: every conflict's resolution becomes `KEEP_BOTH`
+- `apply_policy(DECIDE_EACH, per_file_decisions={...})`: each conflict picks up its mapped resolution
+- `apply_policy(DECIDE_EACH, per_file_decisions=None)` or missing key → raises `ValueError`
+- Non-conflicting entries are never mutated
 
 ---
 
 ## Phase 3 — UI Widgets
 
 ### TASK-09: `widgets/photo_tile.py`
-**Refs:** ui §3  
+**Refs:** ui §3, §3.1  
 **Deliverables:** `PhotoTile` — a `Gtk.Overlay` with picture, checkbox, caption  
 **Acceptance criteria:**
-- Displays placeholder when `thumbnail` is `None`
+- Displays photo placeholder (`image-missing`) when `thumbnail` is `None` and `is_video` is False
 - Displays pixbuf when set
+- Displays video placeholder (`video-x-generic-symbolic`) when `is_video` is True, regardless of `thumbnail`
+- Caption shows `"Video"` instead of date for video tiles
 - Checkbox reflects `selected` property
-- Clicking tile toggles checkbox
-- Caption shows filename and date (or "No date")
+- Clicking tile toggles checkbox (same for photo and video tiles)
+- Caption shows filename and date (or "No date") for photo tiles
 
 ---
 
@@ -135,11 +165,12 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 ---
 
 ### TASK-11: `core/thumbnailer.py`
-**Refs:** FR-07, FR-09, FR-10, NFR-02, design §3.3  
+**Refs:** FR-07, FR-09, FR-10, FR-45, NFR-02, design §3.3  
 **Deliverables:** `Thumbnailer` class  
 **Acceptance criteria:**
 - Requesting thumbnail for a real JPEG produces a 200×200 pixbuf via callback
 - Requesting thumbnail for a real RAW produces pixbuf via embedded thumb
+- Requesting thumbnail for a video file submits no work, invokes no callback, and sets `photo.thumb_state = "skipped"`
 - Callback called on GTK main loop (verifiable via `GLib.MainContext.default().is_owner()`)
 - Shutdown cancels pending jobs cleanly
 
@@ -154,6 +185,23 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 - Pattern entry updates live preview on each keystroke
 - Preview shows `"unknown"` for missing metadata fields
 - Invalid tokens shown in red in the pattern entry (add CSS class `error`)
+
+---
+
+### TASK-12a: Conflict dialogs
+**Refs:** FR-49–FR-52, ui §6a, §6b  
+**Deliverables:** `widgets/conflict_dialog.py` (`ConflictPolicyDialog`), `widgets/conflict_compare_dialog.py` (`ConflictCompareDialog`)  
+**Acceptance criteria:**
+- `ConflictPolicyDialog(conflict_count)` shows the count in its body text
+- Four radio options present; `DECIDE_EACH` is selected by default on every construction
+- Cancel returns `None`; Continue returns the selected `ConflictPolicy`
+- `ConflictCompareDialog` shows source + destination thumbnails, size (`humanize.naturalsize`), mtime, and absolute path side by side
+- Title shows `1 of N` progress and updates per invocation
+- Video tiles use the video placeholder on either side
+- Failed thumbnail generation falls back to `image-missing` placeholder without blocking
+- Four action buttons emit one of `SKIP`, `OVERWRITE`, `SKIP_ALL_REMAINING`, `OVERWRITE_ALL_REMAINING`
+- "Overwrite" buttons carry CSS class `destructive-action`
+- Esc / window-close emits a cancel signal that the state machine treats as "return to READY_TO_IMPORT"
 
 ---
 
@@ -174,12 +222,14 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 
 ### TASK-14: `window.py` — state machine + wiring
 **Refs:** design §4, all FR  
-**Deliverables:** `MainWindow` with all widgets composed and state machine implemented  
+**Deliverables:** `MainWindow` with all widgets composed and state machine implemented (`IDLE`, `SCANNED`, `READY_TO_IMPORT`, `CONFLICT_REVIEW`, `IMPORTING`, `COMPLETE`)  
 **Acceptance criteria:**
 - `_apply_state(state)` correctly enables/disables widgets for each state
 - Source selection triggers scan → populates grid → starts thumbnail loading
 - Selection changes update import bar count
-- Import button flow: confirm dialog in move mode → starts import thread → progress updates → completion dialog
+- Import button flow: confirm dialog in move mode → `build_plan` → if conflicts: `CONFLICT_REVIEW`; else: `IMPORTING`
+- `CONFLICT_REVIEW`: shows `ConflictPolicyDialog`. On Cancel returns to `READY_TO_IMPORT`. On non-`DECIDE_EACH` policy calls `apply_policy` and transitions to `IMPORTING`. On `DECIDE_EACH` opens `ConflictCompareDialog` once per conflict, collecting decisions into a dict; "All Remaining" buttons short-circuit the loop; any cancel returns to `READY_TO_IMPORT` and discards collected decisions
+- `IMPORTING`: starts import thread → progress updates → completion dialog
 - Completion dialog "Eject Drive" button calls ejector and shows result
 - "Done" resets to IDLE state
 
@@ -216,6 +266,8 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 - Flow 7.2 (move import) completes; source files deleted after checksum match
 - Flow 7.3 (partial selection) works
 - Flow 7.4 (no EXIF) shows `unknown` in preview and output filenames
+- Flow 7.5 (mixed photo + video) imports both; videos show placeholder icon and resolve date tokens to `unknown`
+- Flow 7.6 (re-import conflict resolution): pre-flight dialog appears with correct count; bulk policies apply correctly; Decide Each opens per-file dialogs sequentially; "All Remaining" shortcuts close the dialog and apply to all remaining; Skip in Move mode leaves source intact; completion summary shows separate skipped count
 - Window resizing reflows the grid
 
 ---
@@ -224,18 +276,20 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 
 | Task | Status | Notes |
 |------|--------|-------|
-| TASK-01 | not started | |
-| TASK-02 | not started | |
-| TASK-03 | not started | |
-| TASK-04 | not started | |
-| TASK-05 | not started | |
-| TASK-06 | not started | |
-| TASK-07 | not started | |
-| TASK-08 | not started | |
-| TASK-09 | not started | |
+| TASK-01 | completed | Verified 2026-06-13: `pip install -e .` and `python -m photo_importer` both pass |
+| TASK-02 | completed | 10 tests pass |
+| TASK-03 | completed | 16 tests pass |
+| TASK-04 | completed | 18 tests pass; rawpy fallback dropped (see design §3.2 note) |
+| TASK-05 | completed | 19 tests pass |
+| TASK-06 | completed | 11 tests pass |
+| TASK-07 | completed | 15 tests pass |
+| TASK-08 | completed | 21 tests pass |
+| TASK-08a | completed | 19 tests pass |
+| TASK-09 | completed | 16 tests pass; visual verification pending grid integration |
 | TASK-10 | not started | |
 | TASK-11 | not started | |
 | TASK-12 | not started | |
+| TASK-12a | not started | conflict dialogs |
 | TASK-13 | not started | |
 | TASK-14 | not started | |
 | TASK-15 | not started | |

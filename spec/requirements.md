@@ -6,7 +6,9 @@
 - **FR-01** The application SHALL allow the user to select a source directory (typically the mount point of an SSD or memory card).
 - **FR-02** The application SHALL display the selected source path prominently in the UI.
 - **FR-03** The application SHALL scan the selected source directory recursively for supported media files.
-- **FR-04** Supported file extensions SHALL be: `.jpg .jpeg .tif .tiff .png .cr2 .cr3 .nef .nrw .arw .srf .sr2 .dng .orf .rw2 .pef .raf .rwl .mrw .3fr .fff .x3f .erf`
+- **FR-04** Supported file extensions SHALL be:
+  - **Photo:** `.jpg .jpeg .tif .tiff .png .cr2 .cr3 .nef .nrw .arw .srf .sr2 .dng .orf .rw2 .pef .raf .rwl .mrw .3fr .fff .x3f .erf`
+  - **Video:** `.mp4 .mov .mts .m2ts .avi .mxf`
 - **FR-05** Extension matching SHALL be case-insensitive.
 
 ### 1.2 Thumbnail Grid
@@ -63,17 +65,44 @@
 - **FR-33** During import, the application SHALL display a progress bar showing overall completion (files transferred / total selected).
 - **FR-34** During import, the application SHALL display the filename currently being transferred.
 - **FR-35** The UI SHALL remain responsive (non-blocking) during import.
-- **FR-36** If a destination file already exists with the same resolved name, the application SHALL append `_1`, `_2`, etc. to avoid silent overwrites.
+- **FR-36** When the resolved destination path for any file already exists, the application SHALL apply the conflict policy defined in §1.8 rather than silently overwriting or auto-renaming.
 - **FR-37** On import completion, the application SHALL display a summary: number of files transferred, total bytes transferred, and any errors.
 - **FR-38** Individual file errors SHALL NOT abort the entire import; failed files SHALL be listed in the completion summary.
 
-### 1.8 Eject
+### 1.8 Destination Conflicts
+- **FR-47** Before transfer begins, the application SHALL perform a pre-flight scan that resolves every selected file's destination path (using the rename pattern) and identifies which of those paths already exist on disk.
+- **FR-48** If the pre-flight scan finds zero conflicts, the import SHALL proceed without prompting the user.
+- **FR-49** If the pre-flight scan finds one or more conflicts, the application SHALL display a pre-flight conflict dialog reporting the conflict count and offering four mutually exclusive policy choices:
+  - **Overwrite All** — replace every conflicting destination file.
+  - **Skip All** — leave every conflicting destination file untouched; the corresponding source files SHALL NOT be deleted in Move mode.
+  - **Keep Both** — append `_1`, `_2`, etc. before the extension to produce a unique destination path (the legacy auto-rename behavior). The counter SHALL increment until a free path is found (max 999; failure recorded as an error per FR-38).
+  - **Decide Each** — open a per-file comparison dialog for every conflict before transfer begins.
+- **FR-50** The pre-flight conflict dialog SHALL include a Cancel action that returns the user to the READY_TO_IMPORT state without starting the import.
+- **FR-51** When **Decide Each** is chosen, the application SHALL display a per-file comparison dialog for each unresolved conflict, showing the source file and the existing destination file side by side. For each file the dialog SHALL display:
+  - A thumbnail (using the same 200×200 generator as the grid, with photo/video placeholder fallback per FR-10 and FR-45)
+  - File size in human-readable units (e.g. `24.1 MB`)
+  - Last-modified timestamp
+  - Absolute path
+- **FR-52** The per-file comparison dialog SHALL offer four actions:
+  - **Skip** — skip this file only; continue to the next conflict.
+  - **Overwrite** — overwrite this file only; continue to the next conflict.
+  - **Skip All Remaining** — skip this file and apply Skip to every remaining unresolved conflict without further prompting.
+  - **Overwrite All Remaining** — overwrite this file and apply Overwrite to every remaining unresolved conflict without further prompting.
+- **FR-53** In Move mode, source deletion SHALL apply only to files that were actually written to the destination (resolved as Overwrite or Keep Both). Files resolved as Skip SHALL leave their source untouched, and the import summary SHALL report them under a separate "skipped" count distinct from "failed".
+- **FR-54** The chosen conflict policy SHALL NOT be persisted between sessions. The pre-flight conflict dialog SHALL default to **Decide Each** every time it is shown.
+
+### 1.9 Eject
 - **FR-39** After import completes, the application SHALL offer an "Eject" button.
 - **FR-40** The "Eject" action SHALL call `udisksctl power-off -b <device>` on the block device corresponding to the source mount point.
 - **FR-41** If `udisksctl` is not available or ejection fails, the application SHALL display an informative error message rather than crashing.
 - **FR-42** The block device SHALL be resolved from the source mount point by parsing `/proc/mounts`.
 
-### 1.9 Settings Persistence
+### 1.10 Video Files
+- **FR-44** Video files SHALL be discovered, displayed in the grid, selected, transferred, and renamed using the same workflow as photo files. Every supported asset on the source SHALL be available for import in a single pass.
+- **FR-45** Video files SHALL NOT have thumbnails generated; they SHALL display a generic video placeholder icon in the grid. The thumbnail worker SHALL skip video files entirely.
+- **FR-46** Video files SHALL NOT have EXIF/metadata extraction performed. Date and camera tokens (`{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}`) SHALL resolve to `unknown` per FR-23 when applied to a video file. The `{original}` and `{sequence}` tokens SHALL function normally.
+
+### 1.11 Settings Persistence
 - **FR-43** The following settings SHALL be persisted to `~/.config/photo-importer/settings.json` between sessions:
   - Last used destination directory
   - Last used rename pattern
@@ -94,7 +123,7 @@
 
 ## 3. Out of Scope
 
-- Video file support
+- Video thumbnail generation, transcoding, or playback preview
 - Cloud/network destination support
 - Editing, rating, or tagging photos
 - Duplicate detection across the destination library

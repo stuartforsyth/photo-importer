@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photo-importer"
+version = "0.1.0"
+description = "GTK4/libadwaita desktop app for importing photos, RAW files, and video from SSDs"
+requires-python = ">=3.12"
+authors = [{ name = "Stuart Forsyth", email = "netrunner74@proton.me" }]
+license = { text = "MIT" }
+dependencies = [
+    "PyGObject>=3.46",
+    "rawpy>=0.21",
+    "Pillow>=10.0",
+    "exifread>=3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+photo-importer = "photo_importer.main:main"
+
+[tool.setuptools.packages.find]
+include = ["photo_importer*"]
+exclude = ["tests*", "spec*"]

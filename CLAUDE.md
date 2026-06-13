@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-A GTK4/libadwaita desktop application for Linux (Fedora 44) that imports photos and RAW files from an SSD to a destination folder on the hard drive. Key features: thumbnail grid with multi-select, EXIF-based rename patterns, copy or move mode (user toggle), and optional SSD ejection on completion.
+A GTK4/libadwaita desktop application for Linux (Fedora 44) that imports photos, RAW files, and video files from an SSD to a destination folder on the hard drive. Key features: thumbnail grid with multi-select, EXIF-based rename patterns, copy or move mode (user toggle), and optional SSD ejection on completion. Video files are imported alongside photos but skip thumbnail generation and metadata extraction — they display a placeholder icon and resolve date/camera rename tokens to `unknown`.
 
 ## Tech Stack
 
@@ -61,7 +61,9 @@ photo_importer/
 
 **Pattern engine** (`renamer.py`): Supported tokens — `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}`, `{original}` (stem of original filename), `{sequence}` (zero-padded counter). Pattern can include `/` to create sub-folder hierarchy under the destination root.
 
-**Copy vs Move**: After a successful copy, verify with SHA-256 checksum comparison. Only delete the source file (move mode) after the hash matches. Show a warning dialog before any destructive delete.
+**Copy vs Move**: After a successful copy, verify with SHA-256 checksum comparison. Only delete the source file (move mode) after the hash matches. Show a warning dialog before any destructive delete. Writes go to `<dest>.part` first and are atomically renamed via `os.replace` after verification, so a failed transfer never corrupts a pre-existing destination file.
+
+**Conflict policy** (`core/conflicts.py`): A pre-flight pass (`build_plan`) resolves every destination path and flags existing files. If any conflicts exist, the user picks one of four policies — `OVERWRITE_ALL`, `SKIP_ALL`, `KEEP_BOTH` (legacy `_1`/`_2` suffix), `DECIDE_EACH` (per-file comparison dialog). Decisions are recorded on each `PlannedFile` before the import thread starts. In Move mode, source files are deleted only for entries actually transferred — never for entries resolved as Skip.
 
 **Ejection**: Resolve the block device from the mount point by parsing `/proc/mounts`, then call `udisksctl power-off -b /dev/sdX`. Handle `udisksctl` not being available gracefully.
 
@@ -69,3 +71,4 @@ photo_importer/
 
 RAW: `.cr2 .cr3 .nef .nrw .arw .srf .sr2 .dng .orf .rw2 .pef .raf .rwl .mrw .3fr .fff .x3f .erf`
 Standard: `.jpg .jpeg .tif .tiff .png`
+Video: `.mp4 .mov .mts .m2ts .avi .mxf` (no thumbnail/metadata processing — copy/move only)
