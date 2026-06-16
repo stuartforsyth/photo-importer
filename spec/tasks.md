@@ -290,7 +290,7 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 | TASK-11 | completed | 10 tests pass; embedded RAW path verified via mocked rawpy |
 | TASK-12 | completed | 31 tests pass; folder bars share private base, rename bar validates live |
 | TASK-12a | completed | 26 tests pass (12 + 14); humanize added to deps |
-| TASK-13 | not started | |
+| TASK-13 | completed | 23 tests pass |
 | TASK-14 | not started | |
 | TASK-15 | not started | |
 | TASK-16 | not started | |
