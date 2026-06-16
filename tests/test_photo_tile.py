@@ -156,3 +156,32 @@ def test_rebind_updates_caption_and_picture_state():
     assert tile._filename_label.get_text() == "B.MP4"
     assert tile._date_label.get_text() == "Video"
     assert tile._placeholder.get_icon_name() == "video-x-generic-symbolic"
+
+
+# ----- selected CSS class -----
+
+def test_tile_has_no_selected_class_initially():
+    tile = PhotoTile()
+    assert "selected" not in tile.get_css_classes()
+
+
+def test_selecting_tile_adds_selected_css_class():
+    tile = PhotoTile()
+    tile.selected = True
+    assert "selected" in tile.get_css_classes()
+
+
+def test_deselecting_tile_removes_selected_css_class():
+    tile = PhotoTile()
+    tile.selected = True
+    tile.selected = False
+    assert "selected" not in tile.get_css_classes()
+
+
+def test_click_toggles_selected_css_class():
+    tile = PhotoTile()
+    # Simulate the overlay click — it should flip the checkbox AND the class.
+    tile._on_clicked(None, 1, 0, 0)
+    assert "selected" in tile.get_css_classes()
+    tile._on_clicked(None, 1, 0, 0)
+    assert "selected" not in tile.get_css_classes()

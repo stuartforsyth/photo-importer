@@ -1,0 +1,20 @@
+/* PhotoTile: a transparent 4px border keeps the layout from shifting when
+   a tile becomes selected — we just colour the existing border instead. */
+.photo-tile {
+  border: 4px solid transparent;
+  border-radius: 6px;
+}
+
+.photo-tile.selected {
+  border-color: @accent_color;
+  background-color: alpha(@accent_color, 0.15);
+}
+
+/* Caption box overlaid on the bottom of each tile. The gradient runs from
+   fully transparent at the top to translucent black at the bottom so the
+   filename and date stay readable over any image. */
+.photo-tile .tile-caption {
+  padding: 6px;
+  background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, 0.55));
+  color: white;
+}

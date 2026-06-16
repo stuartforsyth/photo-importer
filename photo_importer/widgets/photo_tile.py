@@ -73,6 +73,10 @@ class PhotoTile(Gtk.Overlay):
         click.connect("released", self._on_clicked)
         self.add_controller(click)
 
+        # Mirror checkbox state onto the overlay's CSS class so the stylesheet
+        # can colour the 4 px accent border on selected tiles.
+        self._checkbox.connect("toggled", self._on_checkbox_toggled)
+
         self._photo: PhotoFile | None = None
 
     def bind(self, photo: PhotoFile) -> None:
@@ -106,6 +110,12 @@ class PhotoTile(Gtk.Overlay):
 
     def _on_clicked(self, _gesture, _n_press, _x, _y) -> None:
         self._checkbox.set_active(not self._checkbox.get_active())
+
+    def _on_checkbox_toggled(self, button: Gtk.CheckButton) -> None:
+        if button.get_active():
+            self.add_css_class("selected")
+        else:
+            self.remove_css_class("selected")
 
 
 def _caption_for(photo: PhotoFile) -> str:
