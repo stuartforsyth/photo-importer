@@ -1,0 +1,563 @@
+from __future__ import annotations
+
+import logging
+import threading
+from enum import Enum
+from pathlib import Path
+from typing import Callable, Optional
+
+import gi
+
+gi.require_version("Adw", "1")
+gi.require_version("Gtk", "4.0")
+
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
+
+import humanize  # noqa: E402
+
+from photo_importer import settings as settings_mod
+from photo_importer.core import conflicts as conflicts_mod
+from photo_importer.core import ejector as ejector_mod
+from photo_importer.core import importer as importer_mod
+from photo_importer.core import metadata as metadata_mod
+from photo_importer.core import scanner as scanner_mod
+from photo_importer.core.importer import ProgressEvent
+from photo_importer.core.thumbnailer import Thumbnailer
+from photo_importer.models import (
+    ConflictPolicy,
+    FileResolution,
+    ImportConfig,
+    ImportResult,
+    PhotoFile,
+    PhotoMetadata,
+    PlannedFile,
+)
+from photo_importer.widgets.conflict_compare_dialog import (
+    CompareDecision,
+    ConflictCompareDialog,
+)
+from photo_importer.widgets.conflict_dialog import (
+    RESPONSE_CANCEL,
+    RESPONSE_CONTINUE,
+    ConflictPolicyDialog,
+)
+from photo_importer.widgets.dest_bar import DestBar
+from photo_importer.widgets.import_bar import ImportBar
+from photo_importer.widgets.photo_grid import PhotoGrid
+from photo_importer.widgets.rename_bar import RenameBar
+from photo_importer.widgets.source_bar import SourceBar
+
+logger = logging.getLogger(__name__)
+
+
+class WindowState(Enum):
+    IDLE = "idle"
+    SCANNED = "scanned"
+    READY_TO_IMPORT = "ready_to_import"
+    CONFLICT_REVIEW = "conflict_review"
+    IMPORTING = "importing"
+    COMPLETE = "complete"
+
+
+_MOVE_RESPONSE_CANCEL = "cancel"
+_MOVE_RESPONSE_MOVE = "move"
+_COMPLETE_RESPONSE_DONE = "done"
+_COMPLETE_RESPONSE_EJECT = "eject"
+
+
+class MainWindow(Adw.ApplicationWindow):
+    """Top-level window: composes widgets, drives the state machine.
+
+    Worker boundaries (scanner / metadata / importer / ejector) are passed in
+    by keyword so tests can substitute pure stubs and avoid hitting the disk
+    or spawning real threads.
+    """
+
+    __gtype_name__ = "PhotoImporterMainWindow"
+
+    def __init__(
+        self,
+        application: Optional[Adw.Application] = None,
+        settings: Optional[settings_mod.AppSettings] = None,
+        *,
+        thumbnailer: Optional[Thumbnailer] = None,
+        scanner_fn: Callable[[Path], list[Path]] = scanner_mod.scan,
+        metadata_fn: Callable[[Path], PhotoMetadata] = metadata_mod.extract,
+        importer_fn: Callable = importer_mod.run_import,
+        eject_fn: Callable[[Path], tuple[bool, str]] = ejector_mod.eject,
+        find_device_fn: Callable[[Path], Optional[str]] = ejector_mod.find_device,
+        save_settings_fn: Callable = settings_mod.save,
+        run_in_thread: Callable[[Callable[[], None]], None] = None,
+        post_to_main: Callable = None,
+    ) -> None:
+        if application is not None:
+            super().__init__(application=application)
+        else:
+            super().__init__()
+        self.set_title("Photo Importer")
+        self.set_default_size(960, 720)
+
+        self._settings = settings or settings_mod.AppSettings()
+        self._thumbnailer = thumbnailer or Thumbnailer()
+        self._scanner_fn = scanner_fn
+        self._metadata_fn = metadata_fn
+        self._importer_fn = importer_fn
+        self._eject_fn = eject_fn
+        self._find_device_fn = find_device_fn
+        self._save_settings_fn = save_settings_fn
+        # Worker dispatcher — overridable so tests can run "threads" inline.
+        self._run_in_thread = run_in_thread or _spawn_daemon_thread
+        # Cross-thread main-loop dispatcher. Default is GLib.idle_add; tests
+        # substitute a synchronous invoker so they don't need a running loop.
+        self._post_to_main = post_to_main or GLib.idle_add
+
+        self._state = WindowState.IDLE
+        self._photos: list[PhotoFile] = []
+
+        # Per-import conflict-resolution scratch state.
+        self._pending_plan: list[PlannedFile] = []
+        self._pending_config: Optional[ImportConfig] = None
+        self._compare_queue: list[PlannedFile] = []
+        self._compare_decisions: dict[Path, FileResolution] = {}
+        self._compare_total: int = 0
+        self._compare_dialog: Optional[ConflictCompareDialog] = None
+
+        self._build_ui()
+        self._restore_from_settings()
+        self._apply_state(WindowState.IDLE)
+
+    # ===== UI construction =====
+
+    def _build_ui(self) -> None:
+        self._source_bar = SourceBar()
+        self._dest_bar = DestBar()
+        self._rename_bar = RenameBar()
+        self._photo_grid = PhotoGrid()
+        self._import_bar = ImportBar()
+
+        self._source_bar.connect("path-selected", self._on_source_selected)
+        self._dest_bar.connect("path-selected", self._on_dest_selected)
+        self._rename_bar.connect("pattern-changed", self._on_pattern_changed)
+        self._photo_grid.connect("selection-changed", self._on_selection_changed)
+        self._import_bar.connect("import-requested", self._on_import_requested)
+        self._import_bar.connect("move-mode-changed", self._on_move_mode_changed)
+
+        # Files toolbar above the grid.
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        toolbar.set_margin_bottom(4)
+        self._selection_label = Gtk.Label(xalign=0.0)
+        self._selection_label.set_hexpand(True)
+        toolbar.append(self._selection_label)
+
+        self._select_all_btn = Gtk.Button(label="Select All")
+        self._select_all_btn.connect("clicked", lambda _b: self._photo_grid.select_all())
+        self._select_none_btn = Gtk.Button(label="Select None")
+        self._select_none_btn.connect("clicked", lambda _b: self._photo_grid.deselect_all())
+        toolbar.append(self._select_all_btn)
+        toolbar.append(self._select_none_btn)
+
+        files_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        files_box.append(toolbar)
+        files_box.append(self._photo_grid)
+        files_box.set_vexpand(True)
+
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        content.set_margin_top(12)
+        content.set_margin_bottom(12)
+        content.set_margin_start(12)
+        content.set_margin_end(12)
+        content.append(self._source_bar)
+        content.append(self._dest_bar)
+        content.append(self._rename_bar)
+        content.append(files_box)
+        content.append(self._import_bar)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_child(content)
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        root.append(Adw.HeaderBar())
+        root.append(scroller)
+        self.set_content(root)
+
+        self._update_selection_label()
+
+    def _restore_from_settings(self) -> None:
+        if self._settings.destination:
+            self._dest_bar.set_path(Path(self._settings.destination))
+        self._rename_bar.set_pattern(self._settings.pattern)
+        self._import_bar.set_move_mode(self._settings.move_mode)
+        self._import_bar.set_destination_set(bool(self._settings.destination))
+        self._import_bar.set_pattern_set(bool(self._settings.pattern))
+
+    # ===== state machine =====
+
+    def _transition(self, state: WindowState) -> None:
+        logger.debug("state transition: %s -> %s", self._state.value, state.value)
+        self._state = state
+        self._apply_state(state)
+
+    def _apply_state(self, state: WindowState) -> None:
+        """Single point that maps state → widget sensitivity."""
+        idle_like = state in (WindowState.IDLE, WindowState.SCANNED, WindowState.READY_TO_IMPORT)
+        importing = state is WindowState.IMPORTING
+        in_dialog = state is WindowState.CONFLICT_REVIEW
+
+        # Source / dest / rename and selection controls are interactive only
+        # outside of CONFLICT_REVIEW and IMPORTING.
+        for widget in (
+            self._source_bar,
+            self._dest_bar,
+            self._rename_bar,
+            self._photo_grid,
+            self._select_all_btn,
+            self._select_none_btn,
+        ):
+            widget.set_sensitive(idle_like)
+
+        # Import button readiness lives inside ImportBar; the window mirrors
+        # the importing flag so the bar disables its button during the run.
+        if importing:
+            pass  # already toggled by start_progress
+        elif in_dialog:
+            # While the conflict dialog is up, freeze the import button.
+            self._import_bar.set_sensitive(False)
+        else:
+            self._import_bar.set_sensitive(True)
+
+    # ===== source / scan =====
+
+    def _on_source_selected(self, _bar: SourceBar, path_str: str) -> None:
+        self._start_scan(Path(path_str))
+
+    def _start_scan(self, source: Path) -> None:
+        def worker() -> None:
+            paths = self._scanner_fn(source)
+            photos: list[PhotoFile] = []
+            for path in paths:
+                is_video = scanner_mod.is_video(path)
+                meta = self._metadata_fn(path)
+                photos.append(PhotoFile(path=path, metadata=meta, is_video=is_video))
+            self._post_to_main(self._on_scan_complete, photos)
+
+        self._run_in_thread(worker)
+
+    def _on_scan_complete(self, photos: list[PhotoFile]) -> bool:
+        self._photos = photos
+        self._photo_grid.load(photos)
+        # Kick off thumbnail generation; results land via GLib.idle_add in the
+        # thumbnailer, which mutates photo.thumbnail. We refresh the grid by
+        # re-binding through the factory; for now just request and rely on the
+        # GridView noticing changes via list_item rebind on scroll.
+        for photo in photos:
+            self._thumbnailer.request(photo, self._on_thumb_ready)
+
+        # First scanned photo seeds the rename preview.
+        self._rename_bar.set_sample(photos[0] if photos else None)
+        self._transition(WindowState.SCANNED)
+        self._update_selection_label()
+        self._refresh_ready_state()
+        return False  # for GLib.idle_add: fire once
+
+    def _on_thumb_ready(self, photo: PhotoFile, pixbuf) -> None:
+        # The grid's factory will pick up the new thumbnail the next time the
+        # list_item is rebound. For an immediate refresh we'd need to emit
+        # items-changed; keeping this minimal avoids fighting the GridView.
+        if pixbuf is not None:
+            photo.thumbnail = pixbuf
+
+    # ===== destination / pattern / move mode =====
+
+    def _on_dest_selected(self, _bar: DestBar, path_str: str) -> None:
+        self._settings.destination = path_str
+        self._save_settings_fn(self._settings)
+        self._import_bar.set_destination_set(True)
+        self._refresh_ready_state()
+
+    def _on_pattern_changed(self, _bar: RenameBar, pattern: str) -> None:
+        self._settings.pattern = pattern
+        self._save_settings_fn(self._settings)
+        self._import_bar.set_pattern_set(bool(pattern))
+        self._refresh_ready_state()
+
+    def _on_move_mode_changed(self, _bar: ImportBar, value: bool) -> None:
+        self._settings.move_mode = value
+        self._save_settings_fn(self._settings)
+
+    # ===== selection =====
+
+    def _on_selection_changed(self, _grid: PhotoGrid) -> None:
+        self._update_selection_label()
+        self._refresh_ready_state()
+
+    def _update_selection_label(self) -> None:
+        selected = len(self._photo_grid.selected_photos)
+        total = len(self._photos)
+        self._selection_label.set_text(f"{selected} of {total} selected")
+        self._import_bar.set_selection_count(selected)
+
+    def _refresh_ready_state(self) -> None:
+        if self._state in (WindowState.CONFLICT_REVIEW, WindowState.IMPORTING):
+            return
+        selected = self._photo_grid.selected_photos
+        has_dest = bool(self._settings.destination)
+        has_pattern = bool(self._settings.pattern)
+        if selected and has_dest and has_pattern and self._state is not WindowState.IDLE:
+            self._transition(WindowState.READY_TO_IMPORT)
+        elif self._state is WindowState.READY_TO_IMPORT:
+            self._transition(WindowState.SCANNED)
+
+    # ===== import flow =====
+
+    def _on_import_requested(self, _bar: ImportBar) -> None:
+        config = self._current_config()
+        if config is None:
+            return
+        selected = self._photo_grid.selected_photos
+        if not selected:
+            return
+
+        if config.move_mode:
+            self._confirm_move(len(selected), lambda: self._begin_plan(selected, config))
+        else:
+            self._begin_plan(selected, config)
+
+    def _current_config(self) -> Optional[ImportConfig]:
+        if not self._settings.destination or not self._settings.pattern:
+            return None
+        return ImportConfig(
+            destination=Path(self._settings.destination),
+            pattern=self._settings.pattern,
+            move_mode=self._settings.move_mode,
+        )
+
+    def _confirm_move(self, count: int, on_yes: Callable[[], None]) -> None:
+        dialog = Adw.MessageDialog(
+            transient_for=self,
+            heading="Move Files?",
+            body=(
+                f"This will delete {count} files from the source after transfer.\n"
+                "This cannot be undone."
+            ),
+        )
+        dialog.add_response(_MOVE_RESPONSE_CANCEL, "Cancel")
+        dialog.add_response(_MOVE_RESPONSE_MOVE, "Move Files")
+        dialog.set_response_appearance(
+            _MOVE_RESPONSE_MOVE, Adw.ResponseAppearance.SUGGESTED
+        )
+        dialog.set_default_response(_MOVE_RESPONSE_CANCEL)
+        dialog.set_close_response(_MOVE_RESPONSE_CANCEL)
+
+        def on_response(d, response_id):
+            d.close()
+            if response_id == _MOVE_RESPONSE_MOVE:
+                on_yes()
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def _begin_plan(self, photos: list[PhotoFile], config: ImportConfig) -> None:
+        plan = conflicts_mod.build_plan(photos, config)
+        conflict_entries = conflicts_mod.conflicts(plan)
+        if not conflict_entries:
+            self._start_import(plan, config)
+            return
+
+        self._pending_plan = plan
+        self._pending_config = config
+        self._transition(WindowState.CONFLICT_REVIEW)
+        self._show_policy_dialog(conflict_entries)
+
+    def _show_policy_dialog(self, conflict_entries: list[PlannedFile]) -> None:
+        dialog = ConflictPolicyDialog(len(conflict_entries), parent=self)
+
+        def on_response(d: ConflictPolicyDialog, response_id: str):
+            policy = d.chosen_policy
+            d.close()
+            self._on_policy_chosen(response_id, policy, conflict_entries)
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def _on_policy_chosen(
+        self,
+        response_id: str,
+        policy: ConflictPolicy,
+        conflict_entries: list[PlannedFile],
+    ) -> None:
+        if response_id != RESPONSE_CONTINUE:
+            self._discard_pending_and_return_to_ready()
+            return
+        if policy is ConflictPolicy.DECIDE_EACH:
+            self._start_compare_loop(conflict_entries)
+        else:
+            conflicts_mod.apply_policy(self._pending_plan, policy)
+            self._start_import(self._pending_plan, self._pending_config)
+
+    # ===== per-file decide loop =====
+
+    def _start_compare_loop(self, conflict_entries: list[PlannedFile]) -> None:
+        self._compare_queue = list(conflict_entries)
+        self._compare_decisions = {}
+        self._compare_total = len(self._compare_queue)
+        self._compare_dialog = self._build_compare_dialog(self._compare_total)
+        self._compare_dialog.connect("decision", self._on_compare_decision)
+        self._compare_dialog.connect("cancelled", self._on_compare_cancelled)
+        self._show_next_compare()
+        self._compare_dialog.present()
+
+    def _build_compare_dialog(self, total: int) -> ConflictCompareDialog:
+        # Extracted so tests can override and inject a fake dialog.
+        return ConflictCompareDialog(total, parent=self)
+
+    def _show_next_compare(self) -> None:
+        current = self._compare_queue[0]
+        current_index = self._compare_total - len(self._compare_queue) + 1
+        # dest_thumb=None — the dialog falls back to image-missing per FR-51.
+        # A future enhancement could generate it via the thumbnailer.
+        self._compare_dialog.show_pair(
+            current.photo, current.dest, None, current_index
+        )
+
+    def _on_compare_decision(
+        self,
+        _dialog: ConflictCompareDialog,
+        decision: CompareDecision,
+    ) -> None:
+        current = self._compare_queue.pop(0)
+        current_src = current.photo.path
+
+        if decision is CompareDecision.SKIP:
+            self._compare_decisions[current_src] = FileResolution.SKIP
+        elif decision is CompareDecision.OVERWRITE:
+            self._compare_decisions[current_src] = FileResolution.OVERWRITE
+        elif decision is CompareDecision.SKIP_ALL_REMAINING:
+            self._compare_decisions[current_src] = FileResolution.SKIP
+            for remaining in self._compare_queue:
+                self._compare_decisions[remaining.photo.path] = FileResolution.SKIP
+            self._compare_queue.clear()
+        elif decision is CompareDecision.OVERWRITE_ALL_REMAINING:
+            self._compare_decisions[current_src] = FileResolution.OVERWRITE
+            for remaining in self._compare_queue:
+                self._compare_decisions[remaining.photo.path] = FileResolution.OVERWRITE
+            self._compare_queue.clear()
+
+        if self._compare_queue:
+            self._show_next_compare()
+        else:
+            self._close_compare_dialog()
+            conflicts_mod.apply_policy(
+                self._pending_plan,
+                ConflictPolicy.DECIDE_EACH,
+                self._compare_decisions,
+            )
+            self._start_import(self._pending_plan, self._pending_config)
+
+    def _on_compare_cancelled(self, _dialog: ConflictCompareDialog) -> None:
+        self._compare_queue.clear()
+        self._compare_decisions = {}
+        self._close_compare_dialog()
+        self._discard_pending_and_return_to_ready()
+
+    def _close_compare_dialog(self) -> None:
+        if self._compare_dialog is not None:
+            self._compare_dialog.close()
+            self._compare_dialog = None
+
+    def _discard_pending_and_return_to_ready(self) -> None:
+        self._pending_plan = []
+        self._pending_config = None
+        self._transition(WindowState.READY_TO_IMPORT)
+
+    # ===== import thread =====
+
+    def _start_import(self, plan: list[PlannedFile], config: ImportConfig) -> None:
+        self._transition(WindowState.IMPORTING)
+        self._import_bar.start_progress(total=len(plan))
+
+        def progress_cb(event: ProgressEvent) -> None:
+            self._post_to_main(self._import_bar.update_progress, event)
+
+        def worker() -> None:
+            try:
+                result = self._importer_fn(plan, config, progress_cb)
+            except Exception as err:  # noqa: BLE001 — surface any unexpected failure
+                logger.exception("import worker crashed")
+                result = ImportResult(failed=[(Path("(import)"), str(err))])
+            self._post_to_main(self._on_import_complete, result, config)
+
+        self._run_in_thread(worker)
+
+    def _on_import_complete(self, result: ImportResult, config: ImportConfig) -> bool:
+        self._import_bar.end_progress()
+        self._transition(WindowState.COMPLETE)
+        self._show_completion(result, config)
+        return False
+
+    # ===== completion =====
+
+    def _show_completion(self, result: ImportResult, config: ImportConfig) -> None:
+        source = self._source_bar.path
+        device = self._find_device_fn(source) if source is not None else None
+
+        heading, body = _build_completion_text(result)
+        dialog = Adw.MessageDialog(
+            transient_for=self, heading=heading, body=body
+        )
+        if device is not None:
+            dialog.add_response(_COMPLETE_RESPONSE_EJECT, "Eject Drive")
+        dialog.add_response(_COMPLETE_RESPONSE_DONE, "Done")
+        dialog.set_default_response(_COMPLETE_RESPONSE_DONE)
+        dialog.set_close_response(_COMPLETE_RESPONSE_DONE)
+
+        def on_response(d, response_id):
+            if response_id == _COMPLETE_RESPONSE_EJECT and source is not None:
+                ok, message = self._eject_fn(source)
+                d.set_body(
+                    (body + "\n\n") + ("Drive ejected." if ok else f"Eject failed: {message}")
+                )
+                # Replace eject with done — close on next response.
+                return
+            d.close()
+            self._reset_to_idle()
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def _reset_to_idle(self) -> None:
+        self._photos = []
+        self._photo_grid.load([])
+        self._source_bar.set_path(None)
+        self._rename_bar.set_sample(None)
+        self._update_selection_label()
+        self._transition(WindowState.IDLE)
+
+    # ===== shutdown =====
+
+    def shutdown(self) -> None:
+        self._thumbnailer.shutdown()
+
+
+# ===== module-level helpers (pure / testable) =====
+
+def _build_completion_text(result: ImportResult) -> tuple[str, str]:
+    """Format the heading + body for the completion dialog."""
+    transferred = len(result.succeeded)
+    lines = [
+        f"{transferred} files transferred ({humanize.naturalsize(result.total_bytes)})"
+    ]
+    if result.skipped:
+        lines.append(f"{len(result.skipped)} files skipped (existing kept)")
+    if result.failed:
+        n = len(result.failed)
+        lines.append(f"⚠ {n} file{'s' if n != 1 else ''} failed:")
+        for path, err in result.failed[:5]:
+            lines.append(f"  {path.name} — {err}")
+        if n > 5:
+            lines.append(f"  …and {n - 5} more")
+    return "Import Complete", "\n".join(lines)
+
+
+def _spawn_daemon_thread(target: Callable[[], None]) -> None:
+    threading.Thread(target=target, daemon=True).start()
