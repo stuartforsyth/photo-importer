@@ -288,7 +288,7 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 | TASK-09 | completed | 16 tests pass; visual verification pending grid integration |
 | TASK-10 | completed | 15 tests pass; visual verification pending window integration |
 | TASK-11 | completed | 10 tests pass; embedded RAW path verified via mocked rawpy |
-| TASK-12 | not started | |
+| TASK-12 | completed | 31 tests pass; folder bars share private base, rename bar validates live |
 | TASK-12a | not started | conflict dialogs |
 | TASK-13 | not started | |
 | TASK-14 | not started | |
