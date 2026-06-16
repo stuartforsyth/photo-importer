@@ -292,6 +292,6 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 | TASK-12a | completed | 26 tests pass (12 + 14); humanize added to deps |
 | TASK-13 | completed | 23 tests pass |
 | TASK-14 | completed | 31 tests pass; full flow incl. DECIDE_EACH, all-remaining short-circuit, completion text |
-| TASK-15 | not started | |
+| TASK-15 | completed | 4 tests pass; `python -m photo_importer` launches the real MainWindow |
 | TASK-16 | not started | |
 | TASK-17 | not started | |
