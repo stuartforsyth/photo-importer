@@ -28,6 +28,22 @@ pip install rawpy Pillow exifread
 python main.py
 ```
 
+### Desktop launcher
+
+To install a clickable GNOME launcher (per-user, no sudo):
+
+```bash
+./install.sh              # install / update — repairs Exec path if the folder moved
+./install.sh --uninstall  # remove it
+```
+
+The script derives all paths from its own location and picks a launch command
+(`.venv/bin/photo-importer` → `.venv/bin/python -m photo_importer` → system
+`photo-importer`), installs `data/io.github.photo_importer.svg` into the icon
+theme, and generates `~/.local/share/applications/io.github.photo_importer.desktop`.
+Search "Photo Importer" in the app grid to launch. Re-run `./install.sh` after
+moving the project folder to fix the launcher's `Exec` path.
+
 ## Architecture
 
 ```

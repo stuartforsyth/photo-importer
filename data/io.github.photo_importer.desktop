@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Photo Importer
+GenericName=Photo Import Tool
+Comment=Import photos, RAW files, and video from an SSD
+Exec=/home/stuart/code/photo-importer/.venv/bin/photo-importer
+Icon=/home/stuart/code/photo-importer/data/io.github.photo_importer.svg
+Terminal=false
+Categories=Graphics;Photography;GTK;
+Keywords=photo;import;raw;camera;ssd;video;
+StartupNotify=true
+StartupWMClass=io.github.photo_importer

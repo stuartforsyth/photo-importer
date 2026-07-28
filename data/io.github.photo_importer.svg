@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3584e4"/>
+      <stop offset="1" stop-color="#1c71d8"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="48" fill="url(#bg)"/>
+  <!-- photo frame -->
+  <rect x="60" y="52" width="136" height="104" rx="12" fill="#ffffff"/>
+  <!-- sun -->
+  <circle cx="150" cy="82" r="12" fill="#f5c211"/>
+  <!-- mountains -->
+  <path d="M72 144 L104 100 L128 132 L152 96 L184 144 Z" fill="#3584e4"/>
+  <!-- import arrow -->
+  <g fill="#ffffff">
+    <rect x="120" y="160" width="16" height="34" rx="8"/>
+    <path d="M100 186 L128 216 L156 186 Z"/>
+  </g>
+</svg>

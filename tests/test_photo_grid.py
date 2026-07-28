@@ -7,10 +7,12 @@ import gi
 import pytest
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gtk  # noqa: E402
 
 from photo_importer.models import PhotoFile, PhotoMetadata
 from photo_importer.widgets.photo_grid import PhotoFileItem, PhotoGrid
+from photo_importer.widgets.photo_tile import PhotoTile
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -173,3 +175,30 @@ def test_video_files_are_loaded_and_selectable():
     selected = grid.selected_photos
     assert len(selected) == 2
     assert any(p.is_video for p in selected)
+
+
+# ----- async thumbnail refresh -----
+
+def _make_pixbuf() -> GdkPixbuf.Pixbuf:
+    return GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 4, 4)
+
+
+def test_refresh_photo_repaints_bound_tile_when_thumbnail_arrives():
+    grid = PhotoGrid()
+    photo = _photo("A.JPG")
+    tile = PhotoTile()
+    tile.bind(photo)  # no thumbnail yet -> placeholder
+    grid._tiles_by_photo[id(photo)] = tile
+    assert tile._image_stack.get_visible_child_name() == "placeholder"
+
+    # An async thumbnail lands; the grid must repaint the on-screen tile.
+    photo.thumbnail = _make_pixbuf()
+    grid.refresh_photo(photo)
+    assert tile._image_stack.get_visible_child_name() == "picture"
+
+
+def test_refresh_photo_is_noop_for_offscreen_photo():
+    grid = PhotoGrid()
+    photo = _photo("A.JPG")
+    photo.thumbnail = _make_pixbuf()
+    grid.refresh_photo(photo)  # not bound to any tile — must not raise

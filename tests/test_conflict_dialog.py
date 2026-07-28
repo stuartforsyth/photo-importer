@@ -27,7 +27,7 @@ def _gtk_init():
 
 def test_construction_succeeds():
     dlg = ConflictPolicyDialog(conflict_count=3)
-    assert isinstance(dlg, Adw.MessageDialog)
+    assert isinstance(dlg, Adw.AlertDialog)
 
 
 def test_body_contains_conflict_count():

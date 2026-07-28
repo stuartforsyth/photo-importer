@@ -119,3 +119,21 @@ def test_button_click_invokes_open_chooser(bar):
     bar._open_chooser = lambda: calls.append(1)  # type: ignore[method-assign]
     bar._button.emit("clicked")
     assert calls == [1]
+
+
+# ----- initial folder (repeat-import convenience) -----
+
+def test_initial_folder_seeds_at_current_path(bar, tmp_path):
+    bar.set_path(tmp_path)
+    initial = bar._initial_folder()
+    assert initial is not None
+    assert Path(initial.get_path()) == tmp_path
+
+
+def test_initial_folder_is_none_when_no_path_set(bar):
+    assert bar._initial_folder() is None
+
+
+def test_initial_folder_is_none_when_remembered_folder_gone(bar, tmp_path):
+    bar.set_path(tmp_path / "unmounted-ssd")
+    assert bar._initial_folder() is None

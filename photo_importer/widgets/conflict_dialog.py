@@ -42,27 +42,22 @@ _POLICY_OPTIONS: list[tuple[ConflictPolicy, str, str]] = [
 ]
 
 
-class ConflictPolicyDialog(Adw.MessageDialog):
+class ConflictPolicyDialog(Adw.AlertDialog):
     """Pre-flight conflict policy dialog (FR-49).
 
     Caller connects to the standard Adw response signal; on RESPONSE_CONTINUE,
-    read ``chosen_policy``. RESPONSE_CANCEL (or close) means abort.
+    read ``chosen_policy``. RESPONSE_CANCEL (or close) means abort. Present with
+    ``dialog.present(parent)``.
     """
 
     __gtype_name__ = "PhotoImporterConflictPolicyDialog"
 
-    def __init__(
-        self,
-        conflict_count: int,
-        *,
-        parent: Optional[Gtk.Window] = None,
-    ) -> None:
+    def __init__(self, conflict_count: int) -> None:
         body = (
             f"{conflict_count} files already exist at the destination.\n"
             "How do you want to proceed?"
         )
         super().__init__(
-            transient_for=parent,
             heading="Destination Conflicts",
             body=body,
             close_response=RESPONSE_CANCEL,

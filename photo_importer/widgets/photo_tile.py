@@ -85,6 +85,11 @@ class PhotoTile(Gtk.Overlay):
         self._date_label.set_text(_caption_for(photo))
         self._update_picture(photo)
 
+    def refresh_thumbnail(self) -> None:
+        """Re-read the bound photo's thumbnail (called when one arrives async)."""
+        if self._photo is not None:
+            self._update_picture(self._photo)
+
     def _update_picture(self, photo: PhotoFile) -> None:
         if photo.is_video:
             self._placeholder.set_from_icon_name(_VIDEO_PLACEHOLDER_ICON)

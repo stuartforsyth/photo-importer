@@ -116,31 +116,51 @@ def test_request_sets_loading_state_synchronously(tmp_path):
 
 # ----- RAW path (rawpy mocked) -----
 
-def test_raw_extension_decodes_via_embedded_thumb(tmp_path, monkeypatch):
-    jpeg_path = _make_jpeg(tmp_path, "embedded.jpg")
-    jpeg_bytes = jpeg_path.read_bytes()
+class _FakeThumb:
+    def __init__(self, data, fmt) -> None:
+        self.data = data
+        self.format = fmt
 
+
+class _FakeRaw:
+    """Stand-in for a rawpy handle; each test dials in one behaviour."""
+
+    def __init__(self, *, thumb=None, thumb_error=None, postprocess_rgb=None) -> None:
+        self._thumb = thumb
+        self._thumb_error = thumb_error
+        self._postprocess_rgb = postprocess_rgb
+
+    def __enter__(self) -> "_FakeRaw":
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        return False
+
+    def extract_thumb(self):
+        if self._thumb_error is not None:
+            raise self._thumb_error
+        return self._thumb
+
+    def postprocess(self):
+        return self._postprocess_rgb
+
+
+def _fake_rawpy_module():
+    """A rawpy stand-in exposing the attributes the thumbnailer touches."""
+
+    class LibRawError(Exception):
+        pass
+
+    return types.SimpleNamespace(
+        ThumbFormat=types.SimpleNamespace(JPEG=object(), BITMAP=object()),
+        LibRawError=LibRawError,
+    )
+
+
+def _run_raw_thumbnail(monkeypatch, tmp_path, raw: _FakeRaw, fake_rawpy) -> GdkPixbuf.Pixbuf:
     raw_path = tmp_path / "IMG.cr2"
     raw_path.write_bytes(b"not-a-real-raw")
-
-    class _FakeThumb:
-        def __init__(self, data: bytes) -> None:
-            self.data = data
-
-    class _FakeRaw:
-        def __init__(self, data: bytes) -> None:
-            self._data = data
-
-        def __enter__(self) -> "_FakeRaw":
-            return self
-
-        def __exit__(self, *exc) -> bool:
-            return False
-
-        def extract_thumb(self) -> _FakeThumb:
-            return _FakeThumb(self._data)
-
-    fake_rawpy = types.SimpleNamespace(imread=lambda p: _FakeRaw(jpeg_bytes))
+    fake_rawpy.imread = lambda p: raw
     monkeypatch.setitem(sys.modules, "rawpy", fake_rawpy)
 
     photo = _photo(raw_path)
@@ -153,10 +173,48 @@ def test_raw_extension_decodes_via_embedded_thumb(tmp_path, monkeypatch):
         th.shutdown()
 
     _, pixbuf = received[0]
+    assert photo.thumb_state == "ready"
+    return pixbuf
+
+
+def test_raw_extension_decodes_via_embedded_jpeg_thumb(tmp_path, monkeypatch):
+    rawpy = _fake_rawpy_module()
+    jpeg_bytes = _make_jpeg(tmp_path, "embedded.jpg").read_bytes()
+    thumb = _FakeThumb(jpeg_bytes, rawpy.ThumbFormat.JPEG)
+
+    pixbuf = _run_raw_thumbnail(monkeypatch, tmp_path, _FakeRaw(thumb=thumb), rawpy)
+
     assert isinstance(pixbuf, GdkPixbuf.Pixbuf)
     assert pixbuf.get_width() == THUMB_SIZE[0]
     assert pixbuf.get_height() == THUMB_SIZE[1]
-    assert photo.thumb_state == "ready"
+
+
+def test_raw_bitmap_thumb_is_decoded_from_array(tmp_path, monkeypatch):
+    import numpy as np
+
+    rawpy = _fake_rawpy_module()
+    rgb = np.zeros((300, 400, 3), dtype=np.uint8)
+    thumb = _FakeThumb(rgb, rawpy.ThumbFormat.BITMAP)
+
+    pixbuf = _run_raw_thumbnail(monkeypatch, tmp_path, _FakeRaw(thumb=thumb), rawpy)
+
+    assert isinstance(pixbuf, GdkPixbuf.Pixbuf)
+    assert pixbuf.get_width() == THUMB_SIZE[0]
+    assert pixbuf.get_height() == THUMB_SIZE[1]
+
+
+def test_raw_without_embedded_thumb_falls_back_to_full_decode(tmp_path, monkeypatch):
+    import numpy as np
+
+    rawpy = _fake_rawpy_module()
+    rgb = np.zeros((300, 400, 3), dtype=np.uint8)
+    raw = _FakeRaw(thumb_error=rawpy.LibRawError("no thumbnail"), postprocess_rgb=rgb)
+
+    pixbuf = _run_raw_thumbnail(monkeypatch, tmp_path, raw, rawpy)
+
+    assert isinstance(pixbuf, GdkPixbuf.Pixbuf)
+    assert pixbuf.get_width() == THUMB_SIZE[0]
+    assert pixbuf.get_height() == THUMB_SIZE[1]
 
 
 # ----- error handling -----

@@ -28,6 +28,8 @@ from photo_importer.widgets.conflict_dialog import (
     RESPONSE_CONTINUE,
 )
 from photo_importer.window import (
+    _COMPLETE_RESPONSE_DONE,
+    _COMPLETE_RESPONSE_EJECT,
     MainWindow,
     WindowState,
     _build_completion_text,
@@ -201,10 +203,27 @@ def test_deselecting_returns_to_scanned():
     assert win._state is WindowState.SCANNED
 
 
-def test_destination_change_persists_to_settings():
+def test_destination_change_updates_working_value_but_does_not_persist():
+    # Picking a folder must NOT persist it — the remembered starting point only
+    # updates once an import completes.
     win, _, saved = _make_window()
+    saves_before = len(saved)
     win._on_dest_selected(win._dest_bar, "/new/dest")
-    assert win._settings.destination == "/new/dest"
+    assert win._destination == "/new/dest"
+    assert win._settings.destination == ""  # untouched
+    assert len(saved) == saves_before  # picking a folder writes nothing
+
+
+def test_destination_persists_on_import_complete():
+    s = settings_mod.AppSettings(pattern="{original}")
+    photos = [_photo("A.JPG")]
+    win, _, saved = _make_window(photos=photos, settings=s)
+    _scan_into(win)
+    win._on_dest_selected(win._dest_bar, "/media/ssd/Trip")
+    win._photo_grid.select_all()
+    win._begin_plan(win._photo_grid.selected_photos, win._current_config())
+    assert win._state is WindowState.COMPLETE
+    assert win._settings.destination == "/media/ssd/Trip"
     assert saved and saved[-1] is win._settings
 
 
@@ -241,6 +260,25 @@ def test_import_with_no_conflicts_runs_importer_inline():
     win._begin_plan(win._photo_grid.selected_photos, win._current_config())
     assert len(captured_plan) == 2  # both photos scanned in
     assert win._state is WindowState.COMPLETE
+
+
+def test_completion_eject_response_ejects_and_returns_to_idle():
+    calls: list = []
+    win, _, _ = _make_window(eject_fn=lambda p: (calls.append(p), (True, ""))[1])
+    win._transition(WindowState.COMPLETE)
+    win._handle_completion_response(_COMPLETE_RESPONSE_EJECT, Path("/media/ssd"))
+    assert calls == [Path("/media/ssd")]
+    # Regression: the eject path must not strand the window in COMPLETE.
+    assert win._state is WindowState.IDLE
+
+
+def test_completion_done_response_returns_to_idle_without_ejecting():
+    calls: list = []
+    win, _, _ = _make_window(eject_fn=lambda p: (calls.append(p), (True, ""))[1])
+    win._transition(WindowState.COMPLETE)
+    win._handle_completion_response(_COMPLETE_RESPONSE_DONE, Path("/media/ssd"))
+    assert calls == []
+    assert win._state is WindowState.IDLE
 
 
 # ===== conflict resolution flow =====

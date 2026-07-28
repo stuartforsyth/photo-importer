@@ -114,6 +114,13 @@ class MainWindow(Adw.ApplicationWindow):
         self._state = WindowState.IDLE
         self._photos: list[PhotoFile] = []
 
+        # Working destination for the current session. Seeded from the last
+        # imported folder but only written back to persisted settings once an
+        # import actually completes (see _on_import_complete), so merely picking
+        # a folder — or changing the pattern afterwards — never overwrites the
+        # remembered starting point.
+        self._destination: str = self._settings.destination
+
         # Per-import conflict-resolution scratch state.
         self._pending_plan: list[PlannedFile] = []
         self._pending_config: Optional[ImportConfig] = None
@@ -261,17 +268,19 @@ class MainWindow(Adw.ApplicationWindow):
         return False  # for GLib.idle_add: fire once
 
     def _on_thumb_ready(self, photo: PhotoFile, pixbuf) -> None:
-        # The grid's factory will pick up the new thumbnail the next time the
-        # list_item is rebound. For an immediate refresh we'd need to emit
-        # items-changed; keeping this minimal avoids fighting the GridView.
         if pixbuf is not None:
             photo.thumbnail = pixbuf
+            # Repaint the on-screen tile immediately; off-screen tiles read the
+            # new thumbnail on their next bind.
+            self._photo_grid.refresh_photo(photo)
 
     # ===== destination / pattern / move mode =====
 
     def _on_dest_selected(self, _bar: DestBar, path_str: str) -> None:
-        self._settings.destination = path_str
-        self._save_settings_fn(self._settings)
+        # Update the working destination only; persistence is deferred until an
+        # import completes so the remembered folder always reflects the last
+        # place we actually imported to.
+        self._destination = path_str
         self._import_bar.set_destination_set(True)
         self._refresh_ready_state()
 
@@ -301,7 +310,7 @@ class MainWindow(Adw.ApplicationWindow):
         if self._state in (WindowState.CONFLICT_REVIEW, WindowState.IMPORTING):
             return
         selected = self._photo_grid.selected_photos
-        has_dest = bool(self._settings.destination)
+        has_dest = bool(self._destination)
         has_pattern = bool(self._settings.pattern)
         if selected and has_dest and has_pattern and self._state is not WindowState.IDLE:
             self._transition(WindowState.READY_TO_IMPORT)
@@ -324,17 +333,16 @@ class MainWindow(Adw.ApplicationWindow):
             self._begin_plan(selected, config)
 
     def _current_config(self) -> Optional[ImportConfig]:
-        if not self._settings.destination or not self._settings.pattern:
+        if not self._destination or not self._settings.pattern:
             return None
         return ImportConfig(
-            destination=Path(self._settings.destination),
+            destination=Path(self._destination),
             pattern=self._settings.pattern,
             move_mode=self._settings.move_mode,
         )
 
     def _confirm_move(self, count: int, on_yes: Callable[[], None]) -> None:
-        dialog = Adw.MessageDialog(
-            transient_for=self,
+        dialog = Adw.AlertDialog(
             heading="Move Files?",
             body=(
                 f"This will delete {count} files from the source after transfer.\n"
@@ -355,7 +363,7 @@ class MainWindow(Adw.ApplicationWindow):
                 on_yes()
 
         dialog.connect("response", on_response)
-        dialog.present()
+        dialog.present(self)
 
     def _begin_plan(self, photos: list[PhotoFile], config: ImportConfig) -> None:
         plan = conflicts_mod.build_plan(photos, config)
@@ -370,7 +378,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._show_policy_dialog(conflict_entries)
 
     def _show_policy_dialog(self, conflict_entries: list[PlannedFile]) -> None:
-        dialog = ConflictPolicyDialog(len(conflict_entries), parent=self)
+        dialog = ConflictPolicyDialog(len(conflict_entries))
 
         def on_response(d: ConflictPolicyDialog, response_id: str):
             policy = d.chosen_policy
@@ -378,7 +386,7 @@ class MainWindow(Adw.ApplicationWindow):
             self._on_policy_chosen(response_id, policy, conflict_entries)
 
         dialog.connect("response", on_response)
-        dialog.present()
+        dialog.present(self)
 
     def _on_policy_chosen(
         self,
@@ -491,6 +499,10 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _on_import_complete(self, result: ImportResult, config: ImportConfig) -> bool:
         self._import_bar.end_progress()
+        # Remember the folder we just imported to as the default starting point
+        # for next time.
+        self._settings.destination = str(config.destination)
+        self._save_settings_fn(self._settings)
         self._transition(WindowState.COMPLETE)
         self._show_completion(result, config)
         return False
@@ -502,9 +514,7 @@ class MainWindow(Adw.ApplicationWindow):
         device = self._find_device_fn(source) if source is not None else None
 
         heading, body = _build_completion_text(result)
-        dialog = Adw.MessageDialog(
-            transient_for=self, heading=heading, body=body
-        )
+        dialog = Adw.AlertDialog(heading=heading, body=body)
         if device is not None:
             dialog.add_response(_COMPLETE_RESPONSE_EJECT, "Eject Drive")
         dialog.add_response(_COMPLETE_RESPONSE_DONE, "Done")
@@ -512,18 +522,33 @@ class MainWindow(Adw.ApplicationWindow):
         dialog.set_close_response(_COMPLETE_RESPONSE_DONE)
 
         def on_response(d, response_id):
-            if response_id == _COMPLETE_RESPONSE_EJECT and source is not None:
-                ok, message = self._eject_fn(source)
-                d.set_body(
-                    (body + "\n\n") + ("Drive ejected." if ok else f"Eject failed: {message}")
-                )
-                # Replace eject with done — close on next response.
-                return
             d.close()
-            self._reset_to_idle()
+            self._handle_completion_response(response_id, source)
 
         dialog.connect("response", on_response)
-        dialog.present()
+        dialog.present(self)
+
+    def _handle_completion_response(
+        self, response_id: str, source: Optional[Path]
+    ) -> None:
+        # Adw.AlertDialog closes itself once a response fires, so we run the
+        # eject inline and always reset to idle — the window must never be left
+        # stranded in the COMPLETE state (which freezes every input widget).
+        if response_id == _COMPLETE_RESPONSE_EJECT and source is not None:
+            ok, message = self._eject_fn(source)
+            self._show_eject_result(ok, message)
+        self._reset_to_idle()
+
+    def _show_eject_result(self, ok: bool, message: str) -> None:
+        dialog = Adw.AlertDialog(
+            heading="Drive Ejected" if ok else "Eject Failed",
+            body="The drive is safe to remove." if ok else message,
+        )
+        dialog.add_response(_COMPLETE_RESPONSE_DONE, "OK")
+        dialog.set_default_response(_COMPLETE_RESPONSE_DONE)
+        dialog.set_close_response(_COMPLETE_RESPONSE_DONE)
+        dialog.connect("response", lambda d, _r: d.close())
+        dialog.present(self)
 
     def _reset_to_idle(self) -> None:
         self._photos = []

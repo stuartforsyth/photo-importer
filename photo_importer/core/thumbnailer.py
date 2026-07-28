@@ -83,8 +83,11 @@ def _generate(path: Path) -> "GdkPixbuf.Pixbuf":
     if path.suffix.lower() in _RAW_EXTENSIONS:
         img = _open_raw(path)
     else:
-        img = Image.open(path)
-        img.load()
+        # Context-manage the open so the file descriptor is released promptly;
+        # load() pulls all pixel data into memory first so the image stays usable.
+        with Image.open(path) as opened:
+            opened.load()
+            img = opened
 
     oriented = ImageOps.exif_transpose(img)
     if oriented is not None:
@@ -110,5 +113,17 @@ def _open_raw(path: Path) -> "Image.Image":
     import rawpy
 
     with rawpy.imread(str(path)) as raw:
-        thumb = raw.extract_thumb()
-    return Image.open(io.BytesIO(thumb.data))
+        try:
+            thumb = raw.extract_thumb()
+        except rawpy.LibRawError:
+            # No usable embedded thumbnail — fall back to a full demosaic.
+            return Image.fromarray(raw.postprocess()).copy()
+
+        if thumb.format is rawpy.ThumbFormat.JPEG:
+            img = Image.open(io.BytesIO(thumb.data))
+            img.load()
+            return img
+        # BITMAP: thumb.data is an already-decoded (H, W, 3) uint8 ndarray.
+        # .copy() detaches the PIL image from LibRaw's buffer before the
+        # rawpy context closes.
+        return Image.fromarray(thumb.data).copy()

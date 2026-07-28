@@ -54,7 +54,19 @@ class FolderPickerBar(Adw.PreferencesGroup):
     def _open_chooser(self) -> None:
         dialog = Gtk.FileDialog.new()
         dialog.set_title(self._dialog_title)
+        initial = self._initial_folder()
+        if initial is not None:
+            dialog.set_initial_folder(initial)
         dialog.select_folder(self._parent_window(), None, self._on_chooser_done)
+
+    def _initial_folder(self) -> Optional[Gio.File]:
+        """Seed the picker at the current folder so repeat imports to the same
+        destination open there by default. Returns None (picker uses its own
+        default) when no folder is set or the remembered one no longer exists.
+        """
+        if self._path is not None and self._path.is_dir():
+            return Gio.File.new_for_path(str(self._path))
+        return None
 
     def _on_chooser_done(self, dialog: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
         try:
