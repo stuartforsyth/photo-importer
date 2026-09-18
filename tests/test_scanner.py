@@ -8,8 +8,11 @@ import pytest
 from photo_importer.core import scanner
 from photo_importer.core.scanner import (
     PHOTO_EXTENSIONS,
+    RAW_EXTENSIONS,
+    STANDARD_EXTENSIONS,
     SUPPORTED_EXTENSIONS,
     VIDEO_EXTENSIONS,
+    is_raw,
     is_video,
     scan,
 )
@@ -55,6 +58,38 @@ def test_is_video_case_insensitive():
 def test_is_video_false_for_unknown_extension():
     assert is_video(Path("/x/notes.txt")) is False
     assert is_video(Path("/x/no_extension")) is False
+
+
+# ----- RAW classification -----
+
+def test_photo_extensions_split_into_raw_and_standard():
+    assert PHOTO_EXTENSIONS == RAW_EXTENSIONS | STANDARD_EXTENSIONS
+    assert RAW_EXTENSIONS.isdisjoint(STANDARD_EXTENSIONS)
+
+
+def test_standard_extensions_are_correct_set():
+    assert STANDARD_EXTENSIONS == {".jpg", ".jpeg", ".tif", ".tiff", ".png"}
+
+
+def test_is_raw_true_for_all_raw_extensions():
+    for ext in RAW_EXTENSIONS:
+        assert is_raw(Path(f"/x/img{ext}")) is True
+
+
+def test_is_raw_false_for_standard_and_video():
+    for ext in STANDARD_EXTENSIONS | VIDEO_EXTENSIONS:
+        assert is_raw(Path(f"/x/img{ext}")) is False
+
+
+def test_is_raw_case_insensitive():
+    assert is_raw(Path("/x/IMG.CR2")) is True
+    assert is_raw(Path("/x/IMG.NeF")) is True
+    assert is_raw(Path("/x/IMG.JPG")) is False
+
+
+def test_is_raw_false_for_unknown_extension():
+    assert is_raw(Path("/x/notes.txt")) is False
+    assert is_raw(Path("/x/no_extension")) is False
 
 
 def test_scan_returns_empty_for_nonexistent(tmp_path):

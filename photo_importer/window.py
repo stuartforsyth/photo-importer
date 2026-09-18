@@ -46,6 +46,7 @@ from photo_importer.widgets.import_bar import ImportBar
 from photo_importer.widgets.photo_grid import PhotoGrid
 from photo_importer.widgets.rename_bar import RenameBar
 from photo_importer.widgets.source_bar import SourceBar
+from photo_importer.widgets.stream_route_bar import StreamRouteBar
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,7 @@ class MainWindow(Adw.ApplicationWindow):
         else:
             super().__init__()
         self.set_title("Photo Importer")
-        self.set_default_size(960, 720)
+        self.set_default_size(1200, 800)
 
         self._settings = settings or settings_mod.AppSettings()
         self._thumbnailer = thumbnailer or Thumbnailer()
@@ -139,19 +140,47 @@ class MainWindow(Adw.ApplicationWindow):
         self._source_bar = SourceBar()
         self._dest_bar = DestBar()
         self._rename_bar = RenameBar()
+        self._raw_bar = StreamRouteBar(
+            title="RAW Files",
+            enable_label="Send RAW files to a separate folder",
+            dialog_title="Select RAW Destination Folder",
+        )
+        self._video_bar = StreamRouteBar(
+            title="Video Files",
+            enable_label="Send video files to a separate folder",
+            dialog_title="Select Video Destination Folder",
+        )
         self._photo_grid = PhotoGrid()
         self._import_bar = ImportBar()
 
         self._source_bar.connect("path-selected", self._on_source_selected)
         self._dest_bar.connect("path-selected", self._on_dest_selected)
         self._rename_bar.connect("pattern-changed", self._on_pattern_changed)
+        self._raw_bar.connect("route-changed", self._on_stream_route_changed)
+        self._video_bar.connect("route-changed", self._on_stream_route_changed)
         self._photo_grid.connect("selection-changed", self._on_selection_changed)
         self._import_bar.connect("import-requested", self._on_import_requested)
         self._import_bar.connect("move-mode-changed", self._on_move_mode_changed)
 
-        # Files toolbar above the grid.
+        # ---- Settings sidebar (scrolls independently, fixed width) ----
+        settings_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        settings_box.set_margin_top(12)
+        settings_box.set_margin_bottom(12)
+        settings_box.set_margin_start(12)
+        settings_box.set_margin_end(12)
+        settings_box.append(self._source_bar)
+        settings_box.append(self._dest_bar)
+        settings_box.append(self._rename_bar)
+        settings_box.append(self._raw_bar)
+        settings_box.append(self._video_bar)
+
+        sidebar = Gtk.ScrolledWindow()
+        sidebar.set_child(settings_box)
+        sidebar.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sidebar.set_size_request(360, -1)
+
+        # ---- Grid area (the focus — fills all remaining space) ----
         toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        toolbar.set_margin_bottom(4)
         self._selection_label = Gtk.Label(xalign=0.0)
         self._selection_label.set_hexpand(True)
         toolbar.append(self._selection_label)
@@ -163,29 +192,34 @@ class MainWindow(Adw.ApplicationWindow):
         toolbar.append(self._select_all_btn)
         toolbar.append(self._select_none_btn)
 
-        files_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        files_box.append(toolbar)
-        files_box.append(self._photo_grid)
-        files_box.set_vexpand(True)
+        self._photo_grid.set_vexpand(True)
+        grid_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        grid_area.set_margin_top(12)
+        grid_area.set_margin_bottom(12)
+        grid_area.set_margin_start(12)
+        grid_area.set_margin_end(12)
+        grid_area.set_hexpand(True)
+        grid_area.set_vexpand(True)
+        grid_area.append(toolbar)
+        grid_area.append(self._photo_grid)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        content.set_margin_top(12)
-        content.set_margin_bottom(12)
-        content.set_margin_start(12)
-        content.set_margin_end(12)
-        content.append(self._source_bar)
-        content.append(self._dest_bar)
-        content.append(self._rename_bar)
-        content.append(files_box)
-        content.append(self._import_bar)
+        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        body.set_vexpand(True)
+        body.append(sidebar)
+        body.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        body.append(grid_area)
 
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_child(content)
-        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        # Import bar pinned to the bottom, full width.
+        self._import_bar.set_margin_top(6)
+        self._import_bar.set_margin_bottom(12)
+        self._import_bar.set_margin_start(12)
+        self._import_bar.set_margin_end(12)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.append(Adw.HeaderBar())
-        root.append(scroller)
+        root.append(body)
+        root.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        root.append(self._import_bar)
         self.set_content(root)
 
         self._update_selection_label()
@@ -194,9 +228,12 @@ class MainWindow(Adw.ApplicationWindow):
         if self._settings.destination:
             self._dest_bar.set_path(Path(self._settings.destination))
         self._rename_bar.set_pattern(self._settings.pattern)
+        self._raw_bar.set_state(self._settings.raw)
+        self._video_bar.set_state(self._settings.video)
         self._import_bar.set_move_mode(self._settings.move_mode)
         self._import_bar.set_destination_set(bool(self._settings.destination))
         self._import_bar.set_pattern_set(bool(self._settings.pattern))
+        self._import_bar.set_streams_ready(self._streams_ready())
 
     # ===== state machine =====
 
@@ -217,6 +254,8 @@ class MainWindow(Adw.ApplicationWindow):
             self._source_bar,
             self._dest_bar,
             self._rename_bar,
+            self._raw_bar,
+            self._video_bar,
             self._photo_grid,
             self._select_all_btn,
             self._select_none_btn,
@@ -294,6 +333,18 @@ class MainWindow(Adw.ApplicationWindow):
         self._settings.move_mode = value
         self._save_settings_fn(self._settings)
 
+    def _on_stream_route_changed(self, _bar: StreamRouteBar) -> None:
+        # Persist stream routes immediately (like move_mode / pattern); a valid
+        # route can still fail readiness until its destination/pattern is set.
+        self._settings.raw = self._raw_bar.to_route()
+        self._settings.video = self._video_bar.to_route()
+        self._save_settings_fn(self._settings)
+        self._import_bar.set_streams_ready(self._streams_ready())
+        self._refresh_ready_state()
+
+    def _streams_ready(self) -> bool:
+        return self._raw_bar.is_valid() and self._video_bar.is_valid()
+
     # ===== selection =====
 
     def _on_selection_changed(self, _grid: PhotoGrid) -> None:
@@ -312,7 +363,14 @@ class MainWindow(Adw.ApplicationWindow):
         selected = self._photo_grid.selected_photos
         has_dest = bool(self._destination)
         has_pattern = bool(self._settings.pattern)
-        if selected and has_dest and has_pattern and self._state is not WindowState.IDLE:
+        streams_ok = self._streams_ready()
+        if (
+            selected
+            and has_dest
+            and has_pattern
+            and streams_ok
+            and self._state is not WindowState.IDLE
+        ):
             self._transition(WindowState.READY_TO_IMPORT)
         elif self._state is WindowState.READY_TO_IMPORT:
             self._transition(WindowState.SCANNED)
@@ -335,10 +393,14 @@ class MainWindow(Adw.ApplicationWindow):
     def _current_config(self) -> Optional[ImportConfig]:
         if not self._destination or not self._settings.pattern:
             return None
+        raw = self._raw_bar.to_route()
+        video = self._video_bar.to_route()
         return ImportConfig(
             destination=Path(self._destination),
             pattern=self._settings.pattern,
             move_mode=self._settings.move_mode,
+            raw_destination=_route_destination(raw),
+            video_destination=_route_destination(video),
         )
 
     def _confirm_move(self, count: int, on_yes: Callable[[], None]) -> None:
@@ -513,7 +575,7 @@ class MainWindow(Adw.ApplicationWindow):
         source = self._source_bar.path
         device = self._find_device_fn(source) if source is not None else None
 
-        heading, body = _build_completion_text(result)
+        heading, body = _build_completion_text(result, config)
         dialog = Adw.AlertDialog(heading=heading, body=body)
         if device is not None:
             dialog.add_response(_COMPLETE_RESPONSE_EJECT, "Eject Drive")
@@ -566,12 +628,18 @@ class MainWindow(Adw.ApplicationWindow):
 
 # ===== module-level helpers (pure / testable) =====
 
-def _build_completion_text(result: ImportResult) -> tuple[str, str]:
+def _build_completion_text(
+    result: ImportResult, config: Optional[ImportConfig] = None
+) -> tuple[str, str]:
     """Format the heading + body for the completion dialog."""
     transferred = len(result.succeeded)
     lines = [
         f"{transferred} files transferred ({humanize.naturalsize(result.total_bytes)})"
     ]
+    breakdown = _stream_breakdown(result.succeeded, config)
+    if breakdown:
+        lines.append("")
+        lines.extend(breakdown)
     if result.skipped:
         lines.append(f"{len(result.skipped)} files skipped (existing kept)")
     if result.failed:
@@ -582,6 +650,40 @@ def _build_completion_text(result: ImportResult) -> tuple[str, str]:
         if n > 5:
             lines.append(f"  …and {n - 5} more")
     return "Import Complete", "\n".join(lines)
+
+
+def _stream_breakdown(
+    succeeded: list[Path], config: Optional[ImportConfig]
+) -> list[str]:
+    """Per-target 'N stream → root' lines, only when a stream override was used."""
+    if config is None:
+        return []
+    if config.raw_destination is None and config.video_destination is None:
+        return []
+
+    labels = {
+        conflicts_mod.TARGET_MAIN: "standard",
+        conflicts_mod.TARGET_RAW: "RAW",
+        conflicts_mod.TARGET_VIDEO: "video",
+    }
+    counts: dict[str, int] = {}
+    for source in succeeded:
+        target = conflicts_mod.classify(source, config)
+        counts[target] = counts.get(target, 0) + 1
+
+    lines: list[str] = []
+    for target in (conflicts_mod.TARGET_MAIN, conflicts_mod.TARGET_RAW, conflicts_mod.TARGET_VIDEO):
+        if not counts.get(target):
+            continue
+        root = conflicts_mod.target_root(target, config)
+        lines.append(f"{counts[target]} {labels[target]} → {root}")
+    return lines
+
+
+def _route_destination(route: settings_mod.StreamRoute) -> Optional[Path]:
+    if route.enabled and route.destination:
+        return Path(route.destination)
+    return None
 
 
 def _spawn_daemon_thread(target: Callable[[], None]) -> None:

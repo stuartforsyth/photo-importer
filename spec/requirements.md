@@ -107,6 +107,17 @@
   - Last used destination directory
   - Last used rename pattern
   - Last used transfer mode (copy/move)
+  - RAW and Video stream routes (see §1.12)
+
+### 1.12 Per-Stream Routing (RAW / Video)
+- **FR-55** Every discovered file SHALL belong to exactly one stream, resolved in precedence order: **Video** (`is_video`), then **RAW** (RAW extension), then **Standard** (all other supported photo extensions). A file SHALL NOT belong to more than one stream.
+- **FR-56** The RAW extension set SHALL be `.cr2 .cr3 .nef .nrw .arw .srf .sr2 .dng .orf .rw2 .pef .raf .rwl .mrw .3fr .fff .x3f .erf`; the Standard set SHALL be `.jpg .jpeg .tif .tiff .png`.
+- **FR-57** The user SHALL be able to enable a **separate destination folder** for the RAW stream and, independently, for the Video stream. When a stream's separate-folder option is disabled, its files SHALL be routed to the main destination (current behaviour).
+- **FR-58** All streams SHALL always use the **main rename pattern**. A separate destination folder relocates a stream's files only; it SHALL NOT change their names or sub-folder hierarchy relative to their (different) root.
+- **FR-59** RAW and Video streams SHALL be subject to the same rename token engine, folder-hierarchy rules, extension preservation, and destination-conflict handling (§1.8) as the Standard stream; only the destination root differs.
+- **FR-60** The `{sequence}` counter SHALL be maintained independently per routing target so that each destination folder is numbered contiguously from `0001`. Files that fall back to the main destination (because their stream is not separately routed) SHALL share the main counter.
+- **FR-61** The Import button SHALL be disabled while any enabled stream lacks a destination.
+- **FR-62** Each stream route (enabled flag, destination) SHALL be persisted to `~/.config/photo-importer/settings.json` between sessions. Loading a settings file that predates this feature SHALL succeed with both streams defaulting to disabled.
 
 ---
 

@@ -30,6 +30,11 @@ class ImportConfig:
     destination: Path
     pattern: str
     move_mode: bool
+    # Optional separate destination folders for RAW / Video. None means "route
+    # this stream to the main destination" (see core/conflicts.build_plan). All
+    # streams always use the main ``pattern``.
+    raw_destination: Optional[Path] = None
+    video_destination: Optional[Path] = None
 
 
 @dataclass

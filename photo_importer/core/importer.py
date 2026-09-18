@@ -94,6 +94,11 @@ def _next_free_path(dest: Path) -> Path | None:
 
 
 def _transfer_one(source: Path, dest: Path, *, move: bool) -> None:
+    # Importing a file onto itself (destination inside the source tree) would
+    # replace it with a copy and, in move mode, then delete the only copy.
+    if dest.exists() and os.path.samefile(source, dest):
+        raise OSError("source and destination are the same file")
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.parent / (dest.name + _PART_SUFFIX)
 

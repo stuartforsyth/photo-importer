@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import io
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import rawpy
 from PIL import Image
 
 from photo_importer.core import metadata
 from photo_importer.core.metadata import extract
-from photo_importer.models import PhotoMetadata
+from photo_importer.core.renamer import expand
+from photo_importer.models import PhotoFile, PhotoMetadata
 
 
 def _make_image(path: Path, *, fmt: str, dt: str | None = None, model: str | None = None) -> None:
@@ -121,3 +125,115 @@ def test_malformed_datetime_yields_none(tmp_path):
     img.save(p, exif=exif)
     meta = extract(p)
     assert meta.capture_dt is None
+
+
+# ----- RAW fallback via LibRaw/rawpy (CR3, Fujifilm RAF, …) -----
+#
+# exifread cannot parse proprietary RAW containers (RAF/CR3), so the real cause
+# of "unknown/unknown" folders was a dateless PhotoMetadata. These tests drive
+# the rawpy fallback with a fake LibRaw handle so they run without a real RAW.
+
+class _FakeRaw:
+    def __init__(self, ts=None, thumb=None):
+        self.other = SimpleNamespace(timestamp=ts)
+        self._thumb = thumb
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+    def extract_thumb(self):
+        if self._thumb is None:
+            raise Exception("no embedded thumbnail")
+        return self._thumb
+
+
+def _jpeg_thumb_with_model(model: str) -> SimpleNamespace:
+    buf = io.BytesIO()
+    img = Image.new("RGB", (8, 8), "red")
+    exif = img.getexif()
+    exif[0x0110] = model  # Image Model
+    img.save(buf, format="JPEG", exif=exif)
+    return SimpleNamespace(format=rawpy.ThumbFormat.JPEG, data=buf.getvalue())
+
+
+def test_raf_date_recovered_via_rawpy_when_exifread_empty(tmp_path, monkeypatch):
+    p = tmp_path / "DSCF1755.raf"
+    p.write_bytes(b"not a parseable raf")  # exifread yields nothing
+    fake = _FakeRaw(ts=datetime(2026, 3, 5, 7, 34, 47))
+    monkeypatch.setattr(metadata.rawpy, "imread", lambda _p: fake)
+    meta = extract(p)
+    assert meta.capture_dt == datetime(2026, 3, 5, 7, 34, 47)
+
+
+def test_rawpy_epoch_timestamp_treated_as_unknown(tmp_path, monkeypatch):
+    p = tmp_path / "IMG.raf"
+    p.write_bytes(b"x")
+    monkeypatch.setattr(
+        metadata.rawpy, "imread", lambda _p: _FakeRaw(ts=datetime(1970, 1, 1, 0, 0, 0))
+    )
+    assert extract(p).capture_dt is None
+
+
+def test_raw_camera_model_from_embedded_thumb(tmp_path, monkeypatch):
+    p = tmp_path / "DSCF1755.raf"
+    p.write_bytes(b"x")
+    fake = _FakeRaw(
+        ts=datetime(2026, 3, 5, 7, 34, 47), thumb=_jpeg_thumb_with_model("X100F")
+    )
+    monkeypatch.setattr(metadata.rawpy, "imread", lambda _p: fake)
+    meta = extract(p)
+    assert meta.camera_model == "X100F"
+
+
+def test_rawpy_not_called_when_exifread_is_complete(tmp_path, monkeypatch):
+    # TIFF-based RAW that exifread reads fully must not trigger the rawpy path.
+    p = tmp_path / "IMG.cr2"
+    _make_image(p, fmt="JPEG", dt="2025:01:15 09:00:00", model="Canon EOS R5")
+
+    def _boom(_p):
+        raise AssertionError("rawpy should not be called")
+
+    monkeypatch.setattr(metadata.rawpy, "imread", _boom)
+    meta = extract(p)
+    assert meta.capture_dt == datetime(2025, 1, 15, 9, 0, 0)
+    assert meta.camera_model == "Canon EOS R5"
+
+
+def test_rawpy_not_called_for_non_raw(tmp_path, monkeypatch):
+    p = tmp_path / "IMG.jpg"
+    Image.new("RGB", (10, 10), "red").save(p)
+
+    def _boom(_p):
+        raise AssertionError("rawpy should not be called for a JPEG")
+
+    monkeypatch.setattr(metadata.rawpy, "imread", _boom)
+    assert extract(p) == PhotoMetadata()
+
+
+def test_raw_rawpy_failure_is_graceful(tmp_path, monkeypatch):
+    p = tmp_path / "IMG.raf"
+    p.write_bytes(b"x")
+
+    def _boom(_p):
+        raise Exception("libraw could not open file")
+
+    monkeypatch.setattr(metadata.rawpy, "imread", _boom)
+    assert extract(p) == PhotoMetadata()
+
+
+def test_raw_metadata_feeds_rename_pattern_no_unknowns(tmp_path, monkeypatch):
+    # Regression for the reported bug: the exact pattern that produced
+    # unknown/unknown must now resolve fully for a RAF with a rawpy date.
+    p = tmp_path / "DSCF1755.raf"
+    p.write_bytes(b"x")
+    fake = _FakeRaw(ts=datetime(2026, 3, 5, 7, 34, 47))
+    monkeypatch.setattr(metadata.rawpy, "imread", lambda _p: fake)
+
+    photo = PhotoFile(path=p, metadata=extract(p))
+    pattern = "{year}/{month}/{year}{month}{day}_{hour}{minute}{second}_{original}"
+    out = str(expand(pattern, photo, 1))
+    assert "unknown" not in out
+    assert out == "2026/03/20260305_073447_DSCF1755"

@@ -1,66 +1,28 @@
 # photo-importer
 
-A GTK4/libadwaita desktop application for Linux (Fedora 44) that imports photos, RAW files, and video files from an SSD or memory card to a destination folder on the hard drive.
+A GTK4/libadwaita desktop application for Linux (Fedora) that imports photos, RAW files, and video files from an SSD or memory card to a destination folder on the hard drive.
 
 ## Features
 
 - Thumbnail grid with multi-select (photos + RAW; video files show a placeholder)
-- EXIF-driven rename patterns with live preview (`{year}`, `{month}`, `{camera}`, `{original}`, `{sequence}`, …)
-- Copy or Move mode (user toggle)
+- EXIF-driven rename patterns with live preview (`{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}`, `{original}`, `{sequence}`); `/` in the pattern creates sub-folders
+- RAW dates/camera model recovered through LibRaw for formats exifread can't read (Fujifilm RAF, Canon CR3)
+- Optional separate destination folders for RAW and for video, each using the main rename pattern and its own `{sequence}` counter
+- Copy or Move mode (user toggle, with a confirmation before any delete)
 - Destination conflict handling: Overwrite All / Skip All / Keep Both / Decide Each with a per-file comparison dialog
-- Atomic transfers (`.part` + SHA-256 verify + `os.replace`) — a failed write never corrupts a pre-existing destination
+- Atomic transfers (`.part` + SHA-256 verify + `os.replace`); a failed write never corrupts a pre-existing destination, and a file is never imported onto itself
 - Optional SSD ejection via `udisksctl power-off`
 - Settings persisted to `~/.config/photo-importer/settings.json`
-
-## Status
-
-**In active development — UI not yet wired up. Core engine complete and tested.**
-
-| Phase | Status | Notes |
-|-------|--------|-------|
-| Spec (requirements / design / UI / tasks) | ✅ Signed off 2026-06-13 |
-| Phase 1 — Scaffold | ✅ Complete | runnable stub opens blank window |
-| Phase 2 — Core logic (models, scanner, metadata, renamer, settings, ejector, importer, conflicts) | ✅ Complete | all 8 modules done |
-| Phase 3 — UI widgets | ⬜ Not started |
-| Phase 4 — Window + app integration | ⬜ Not started |
-| Phase 5 — Polish | ⬜ Not started |
-
-**Test suite: 145 passing.**
-
-### Task status
-
-| Task | Module | Tests | Status |
-|------|--------|-------|--------|
-| TASK-01 | project scaffold + stub | — | ✅ |
-| TASK-02 | `models.py` (dataclasses + enums) | 10 | ✅ |
-| TASK-03 | `core/scanner.py` | 16 | ✅ |
-| TASK-04 | `core/metadata.py` | 18 | ✅ |
-| TASK-05 | `core/renamer.py` | 19 | ✅ |
-| TASK-06 | `settings.py` | 11 | ✅ |
-| TASK-07 | `core/ejector.py` | 15 | ✅ |
-| TASK-08 | `core/importer.py` | 21 | ✅ |
-| TASK-08a | `core/conflicts.py` | 19 | ✅ |
-| TASK-09 | `widgets/photo_tile.py` | 16 | ✅ |
-| TASK-10 | `widgets/photo_grid.py` | — | ⬜ next |
-| TASK-11 | `core/thumbnailer.py` | — | ⬜ |
-| TASK-12 | source / dest / rename bars | — | ⬜ |
-| TASK-12a | conflict dialogs | — | ⬜ |
-| TASK-13 | `widgets/import_bar.py` | — | ⬜ |
-| TASK-14 | `window.py` (state machine) | — | ⬜ |
-| TASK-15 | `app.py` + `main.py` | — | ⬜ |
-| TASK-16 | CSS styling | — | ⬜ |
-| TASK-17 | End-to-end manual test | — | ⬜ |
 
 ## Requirements
 
 - Python 3.12+
 - GTK 4, libadwaita
-- Fedora system packages (for `pip install` from a clean venv):
+- Fedora system packages:
   ```
-  sudo dnf install gobject-introspection-devel cairo-gobject-devel \
-                   libraw-devel libjpeg-turbo-devel
+  sudo dnf install python3-gobject gtk4 libadwaita gobject-introspection-devel \
+                   cairo-gobject-devel libraw-devel libjpeg-turbo-devel
   ```
-- Or rely on the system `python3-gobject` package and create the venv with `--system-site-packages` (no sudo required for the build deps).
 
 ## Install
 
@@ -73,10 +35,15 @@ python3 -m venv --system-site-packages .venv
 
 ## Run
 
-The application stub launches today but only displays a blank window — UI widgets land in Phase 3.
-
 ```bash
 .venv/bin/python -m photo_importer
+```
+
+To add a clickable GNOME launcher (per-user, no sudo):
+
+```bash
+./install.sh              # install / update; repairs the Exec path if the folder moved
+./install.sh --uninstall  # remove it
 ```
 
 ## Test
@@ -89,31 +56,42 @@ The application stub launches today but only displays a blank window — UI widg
 
 ```
 photo_importer/
-├── __main__.py              # python -m entrypoint
-├── main.py                  # Adw.Application stub (Phase 1)
-├── models.py                # ✅ Dataclasses + enums
-├── settings.py              # ✅ Atomic JSON config
+├── __main__.py, main.py     # entry points
+├── app.py                   # Adw.Application subclass
+├── window.py                # MainWindow: layout + state machine
+├── models.py                # dataclasses + enums
+├── settings.py              # atomic JSON config (incl. RAW/Video stream routes)
+├── style.css
 ├── core/
-│   ├── scanner.py           # ✅ Photo + video file discovery
-│   ├── metadata.py          # ✅ EXIF via exifread
-│   ├── renamer.py           # ✅ Pattern token expansion
-│   ├── importer.py          # ✅ Atomic .part + SHA-256 + policy-aware transfer
-│   ├── conflicts.py         # ✅ Pre-flight plan + apply_policy
-│   ├── thumbnailer.py       # ⬜ Async pool, GLib.idle_add callbacks
-│   └── ejector.py           # ✅ /proc/mounts + udisksctl
-└── widgets/                 # ⬜ All Phase 3 widgets
+│   ├── scanner.py           # file discovery; RAW / standard / video classification
+│   ├── metadata.py          # EXIF via exifread, rawpy fallback for RAW
+│   ├── thumbnailer.py       # async thumbnail pool -> GLib.idle_add
+│   ├── renamer.py           # pattern token expansion
+│   ├── conflicts.py         # stream routing, pre-flight plan, conflict policies
+│   ├── importer.py          # atomic .part + SHA-256 + policy-aware transfer
+│   └── ejector.py           # /proc/mounts + udisksctl
+└── widgets/
+    ├── source_bar.py, dest_bar.py, _folder_picker_bar.py
+    ├── rename_bar.py, stream_route_bar.py, import_bar.py
+    ├── photo_grid.py, photo_tile.py
+    └── conflict_dialog.py, conflict_compare_dialog.py
 ```
 
-See `spec/` for the full specification:
+## Specification
 
-- `spec/requirements.md` — Functional + non-functional requirements (FR-01..FR-54, NFR-01..NFR-06)
-- `spec/design.md` — Module interfaces, state machine, conflict policy
-- `spec/ui.md` — Window layout, conflict dialogs, interaction flows
-- `spec/tasks.md` — Implementation task list with sign-off tracking
-- `CLAUDE.md` — Guidance for AI-assisted development sessions
+- `spec/requirements.md`: functional and non-functional requirements
+- `spec/design.md`: module interfaces, state machine, conflict policy
+- `spec/ui.md`: window layout and interaction flows
+- `spec/stream-routing.md`: RAW/Video routing feature
+- `spec/tasks.md`: implementation tasks and status
+- `CLAUDE.md`: guidance for AI-assisted development
+
+## Status
+
+All implementation tasks are complete and the automated suite passes (339 tests). Remaining: TASK-17, the end-to-end manual test with real media.
 
 ## Supported file extensions
 
 - **Photo (RAW):** `.cr2 .cr3 .nef .nrw .arw .srf .sr2 .dng .orf .rw2 .pef .raf .rwl .mrw .3fr .fff .x3f .erf`
 - **Photo (standard):** `.jpg .jpeg .tif .tiff .png`
-- **Video:** `.mp4 .mov .mts .m2ts .avi .mxf` — copy/move only, no thumbnail or metadata extraction
+- **Video:** `.mp4 .mov .mts .m2ts .avi .mxf`: copy/move only, no thumbnail or metadata extraction

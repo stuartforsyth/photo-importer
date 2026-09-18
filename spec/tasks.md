@@ -279,7 +279,7 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 | TASK-01 | completed | Verified 2026-06-13: `pip install -e .` and `python -m photo_importer` both pass |
 | TASK-02 | completed | 10 tests pass |
 | TASK-03 | completed | 16 tests pass |
-| TASK-04 | completed | 18 tests pass; rawpy fallback dropped (see design §3.2 note) |
+| TASK-04 | completed | 18 tests pass; rawpy fallback later added for RAF/CR3 (see design §3.2) |
 | TASK-05 | completed | 19 tests pass |
 | TASK-06 | completed | 11 tests pass |
 | TASK-07 | completed | 15 tests pass |
@@ -295,3 +295,4 @@ Spec sign-off required before any coding begins: `requirements.md`, `design.md`,
 | TASK-15 | completed | 4 tests pass; `python -m photo_importer` launches the real MainWindow |
 | TASK-16 | completed | 8 new tests pass; stylesheet parses cleanly via Gtk.CssProvider |
 | TASK-17 | not started | |
+| Stream routing (FR-55..FR-62) | completed | separate RAW/Video destinations; `widgets/stream_route_bar.py`; see `spec/stream-routing.md` |

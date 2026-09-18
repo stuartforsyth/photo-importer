@@ -151,12 +151,11 @@ def extract(path: Path) -> PhotoMetadata:
     Datetime resolution order: EXIF DateTimeOriginal → Image DateTime.
     Camera model: Image Model tag.
 
-    For non-TIFF RAW formats that exifread cannot parse (e.g. Canon CR3, which is
-    BMFF-based), the function returns PhotoMetadata(None, None); the rename
-    pattern falls back to "unknown" per FR-23. A rawpy-based fallback was
-    considered (rawpy.other.timestamp is available, camera model is not) but
-    the cost of loading the RAW image header for just the timestamp was not
-    worth the partial coverage; revisit if real-world CR3 usage demands it.
+    For RAW formats exifread cannot parse (Fujifilm RAF, Canon CR3), a RAW file
+    that is missing a date or camera model is backfilled via LibRaw (rawpy):
+    the capture time from `raw.other.timestamp` (an epoch/1970 value means
+    "no timestamp") and the camera model from the EXIF of the embedded preview
+    JPEG. rawpy is only invoked for RAW files exifread left incomplete.
 
     Does NOT raise; returns PhotoMetadata with None fields on any error.
     """

@@ -48,23 +48,12 @@ moving the project folder to fix the launcher's `Exec` path.
 
 ```
 photo_importer/
-├── main.py                  # Entry point — creates Adw.Application and runs it
-├── app.py                   # Adw.Application subclass, signal wiring
-├── window.py                # Main Adw.ApplicationWindow, top-level layout
-├── widgets/
-│   ├── photo_grid.py        # Gtk.GridView + Gtk.MultiSelection over Gio.ListStore
-│   ├── source_chooser.py    # Source SSD/folder picker
-│   └── rename_panel.py      # Pattern editor with live preview token
-├── core/
-│   ├── scanner.py           # Recursively discovers media files on source path
-│   ├── metadata.py          # EXIF extraction — exifread for JPEG/TIFF, rawpy for RAW
-│   ├── thumbnailer.py       # Async thumbnail worker (threading.Thread pool → GLib.idle_add)
-│   ├── importer.py          # Copy/move logic with SHA-256 verification before delete
-│   ├── renamer.py           # Expands pattern tokens into final filename/path
-│   └── ejector.py           # Calls `udisksctl power-off -b <device>` to eject SSD
-└── models/
-    ├── photo.py             # PhotoFile dataclass: path, metadata dict, GdkPixbuf thumbnail
-    └── import_config.py     # Pattern string, destination path, copy/move flag
+├── main.py, __main__.py     # Entry points
+├── app.py                   # Adw.Application subclass
+├── window.py                # MainWindow: layout + state machine
+├── models.py, settings.py   # Dataclasses/enums; JSON settings incl. StreamRoute
+├── core/                    # scanner, metadata, thumbnailer, renamer, conflicts, importer, ejector
+└── widgets/                 # source/dest/rename/stream_route/import bars, photo_grid/tile, conflict dialogs
 ```
 
 ## Key Design Patterns
@@ -77,9 +66,13 @@ photo_importer/
 
 **Pattern engine** (`renamer.py`): Supported tokens — `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}`, `{original}` (stem of original filename), `{sequence}` (zero-padded counter). Pattern can include `/` to create sub-folder hierarchy under the destination root.
 
-**Copy vs Move**: After a successful copy, verify with SHA-256 checksum comparison. Only delete the source file (move mode) after the hash matches. Show a warning dialog before any destructive delete. Writes go to `<dest>.part` first and are atomically renamed via `os.replace` after verification, so a failed transfer never corrupts a pre-existing destination file.
+**Copy vs Move**: After a successful copy, verify with SHA-256 checksum comparison. Only delete the source file (move mode) after the hash matches. Show a warning dialog before any destructive delete. A transfer whose destination is the source file itself is rejected (would delete the only copy in Move mode). Writes go to `<dest>.part` first and are atomically renamed via `os.replace` after verification, so a failed transfer never corrupts a pre-existing destination file.
+
+**Stream routing** (`core/conflicts.py`): `classify` puts each file in one target — Video, then RAW, then main — and `target_root` gives its root. RAW/Video may have separate destination folders (`ImportConfig.raw_destination` / `video_destination`, persisted as `StreamRoute`); all streams use the main pattern and keep an independent `{sequence}` counter per target. RAW metadata falls back to rawpy when exifread finds no date/model (RAF, CR3).
 
 **Conflict policy** (`core/conflicts.py`): A pre-flight pass (`build_plan`) resolves every destination path and flags existing files. If any conflicts exist, the user picks one of four policies — `OVERWRITE_ALL`, `SKIP_ALL`, `KEEP_BOTH` (legacy `_1`/`_2` suffix), `DECIDE_EACH` (per-file comparison dialog). Decisions are recorded on each `PlannedFile` before the import thread starts. In Move mode, source files are deleted only for entries actually transferred — never for entries resolved as Skip.
+
+**Testing**: `humanize` must be installed in the venv or the window/app tests fail to collect.
 
 **Ejection**: Resolve the block device from the mount point by parsing `/proc/mounts`, then call `udisksctl power-off -b /dev/sdX`. Handle `udisksctl` not being available gracefully.
 

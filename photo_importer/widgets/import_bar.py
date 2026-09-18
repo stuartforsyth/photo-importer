@@ -29,6 +29,7 @@ class ImportBar(Adw.PreferencesGroup):
         self._selection_count = 0
         self._destination_set = False
         self._pattern_set = False
+        self._streams_ready = True
         self._importing = False
 
         # Mode page: linked Copy / Move toggle pair.
@@ -87,6 +88,12 @@ class ImportBar(Adw.PreferencesGroup):
         self._pattern_set = bool(has_pattern)
         self._refresh_button()
 
+    def set_streams_ready(self, ready: bool) -> None:
+        """Gate on per-stream (RAW/Video) route validity — an enabled stream
+        that lacks a destination or has an invalid pattern blocks import."""
+        self._streams_ready = bool(ready)
+        self._refresh_button()
+
     @property
     def move_mode(self) -> bool:
         return self._move_btn.get_active()
@@ -129,6 +136,7 @@ class ImportBar(Adw.PreferencesGroup):
             n > 0
             and self._destination_set
             and self._pattern_set
+            and self._streams_ready
             and not self._importing
         )
         self._import_btn.set_sensitive(ready)

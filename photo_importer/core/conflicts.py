@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from photo_importer.core import scanner
 from photo_importer.core.renamer import expand
 from photo_importer.models import (
     ConflictPolicy,
@@ -19,14 +20,53 @@ _POLICY_TO_RESOLUTION = {
     ConflictPolicy.KEEP_BOTH: FileResolution.KEEP_BOTH,
 }
 
+# Routing target keys. A file collapses into MAIN whenever its stream has no
+# separate destination configured, so the main folder stays contiguous.
+TARGET_MAIN = "main"
+TARGET_RAW = "raw"
+TARGET_VIDEO = "video"
+
+
+def classify(path: Path, config: ImportConfig) -> str:
+    """Which routing target a file lands in, given the active overrides.
+
+    Video takes precedence over RAW so a file is never counted in both; a
+    stream only claims its override when that override is actually configured.
+    """
+    if config.video_destination is not None and scanner.is_video(path):
+        return TARGET_VIDEO
+    if config.raw_destination is not None and scanner.is_raw(path):
+        return TARGET_RAW
+    return TARGET_MAIN
+
+
+def target_root(target: str, config: ImportConfig) -> Path:
+    """Resolve the destination root for a routing target.
+
+    All targets share the main rename pattern; only the root folder differs.
+    """
+    if target == TARGET_VIDEO:
+        return config.video_destination
+    if target == TARGET_RAW:
+        return config.raw_destination
+    return config.destination
+
 
 def build_plan(photos: list[PhotoFile], config: ImportConfig) -> list[PlannedFile]:
     plan: list[PlannedFile] = []
     used_dests: set[Path] = set()
+    # Per-target sequence counters so each destination folder is numbered
+    # contiguously from 0001 (FR-60).
+    counters: dict[str, int] = {}
 
-    for sequence, photo in enumerate(photos, start=1):
+    for photo in photos:
+        target = classify(photo.path, config)
+        counters[target] = counters.get(target, 0) + 1
+        sequence = counters[target]
+
+        root = target_root(target, config)
         relative = expand(config.pattern, photo, sequence)
-        dest = config.destination / relative.parent / (relative.name + photo.path.suffix)
+        dest = root / relative.parent / (relative.name + photo.path.suffix)
 
         if dest in used_dests:
             dest = _suffix_until_unique_in_batch(dest, used_dests)

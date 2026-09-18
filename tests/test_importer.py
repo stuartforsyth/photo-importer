@@ -230,6 +230,20 @@ def test_move_mode_deletes_source_after_verified_copy(tmp_path):
     assert not source.exists()
 
 
+def test_move_onto_itself_fails_and_keeps_file(tmp_path):
+    source = _make_source(tmp_path, content=b"data")
+
+    result = run_import(
+        [_planned(source, source, exists=True)],
+        _config(source.parent, move=True),
+        _noop,
+    )
+
+    assert source.read_bytes() == b"data"
+    assert result.succeeded == []
+    assert len(result.failed) == 1
+
+
 def test_move_mode_mixed_plan_only_deletes_transferred_sources(tmp_path):
     src_a = _make_source(tmp_path, name="A.JPG", content=b"a")
     src_b = _make_source(tmp_path, name="B.JPG", content=b"b")

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -14,10 +14,35 @@ _DEFAULT_PATTERN = "{year}/{month}-{day}/{year}{month}{day}_{hour}{minute}{secon
 
 
 @dataclass
+class StreamRoute:
+    """Optional separate destination folder for one media stream (RAW / Video).
+
+    When enabled, files of this stream are relocated to ``destination`` instead
+    of the main destination; they still use the main rename pattern.
+    """
+
+    enabled: bool = False
+    destination: str = ""
+
+
+@dataclass
 class AppSettings:
     destination: str = ""
     pattern: str = _DEFAULT_PATTERN
     move_mode: bool = False
+    raw: StreamRoute = field(default_factory=StreamRoute)
+    video: StreamRoute = field(default_factory=StreamRoute)
+
+
+def _load_route(data: dict, key: str) -> StreamRoute:
+    raw = data.get(key)
+    if not isinstance(raw, dict):
+        return StreamRoute()
+    defaults = StreamRoute()
+    return StreamRoute(
+        enabled=bool(raw.get("enabled", defaults.enabled)),
+        destination=str(raw.get("destination", defaults.destination)),
+    )
 
 
 def load() -> AppSettings:
@@ -39,6 +64,8 @@ def load() -> AppSettings:
         destination=str(data.get("destination", defaults.destination)),
         pattern=str(data.get("pattern", defaults.pattern)),
         move_mode=bool(data.get("move_mode", defaults.move_mode)),
+        raw=_load_route(data, "raw"),
+        video=_load_route(data, "video"),
     )
 
 

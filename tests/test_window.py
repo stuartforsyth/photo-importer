@@ -493,6 +493,86 @@ def test_completion_text_truncates_long_failure_list():
     assert "…and 3 more" in body
 
 
+# ===== per-stream routing (RAW / Video) =====
+
+def test_enabling_stream_without_folder_blocks_import():
+    s = settings_mod.AppSettings(destination="/dest", pattern="{original}")
+    win, _, _ = _make_window(settings=s)
+    _scan_into(win)
+    win._photo_grid.select_all()
+    assert win._state is WindowState.READY_TO_IMPORT
+
+    # Turn on separate-RAW with no folder chosen → no longer ready.
+    win._raw_bar._enable_switch.set_active(True)
+    assert win._streams_ready() is False
+    assert win._import_bar._import_btn.get_sensitive() is False
+    assert win._state is not WindowState.READY_TO_IMPORT
+
+
+def test_choosing_stream_folder_restores_readiness():
+    s = settings_mod.AppSettings(destination="/dest", pattern="{original}")
+    win, _, _ = _make_window(settings=s)
+    _scan_into(win)
+    win._photo_grid.select_all()
+    win._raw_bar._enable_switch.set_active(True)
+    assert win._streams_ready() is False
+
+    win._raw_bar._set_path(Path("/archive"))
+    win._raw_bar.emit("route-changed")
+    assert win._streams_ready() is True
+    assert win._state is WindowState.READY_TO_IMPORT
+
+
+def test_current_config_carries_stream_overrides():
+    s = settings_mod.AppSettings(destination="/dest", pattern="{original}")
+    win, _, _ = _make_window(settings=s)
+    win._raw_bar._enable_switch.set_active(True)
+    win._raw_bar._set_path(Path("/archive"))
+    win._video_bar._enable_switch.set_active(True)
+    win._video_bar._set_path(Path("/media"))
+
+    cfg = win._current_config()
+    assert cfg.raw_destination == Path("/archive")
+    assert cfg.video_destination == Path("/media")
+
+
+def test_stream_route_change_persists_settings():
+    win, _, saved = _make_window()
+    win._raw_bar._enable_switch.set_active(True)
+    assert win._settings.raw.enabled is True
+    assert saved and saved[-1] is win._settings
+
+
+def test_settings_restore_populates_stream_bars():
+    s = settings_mod.AppSettings(
+        destination="/d",
+        raw=settings_mod.StreamRoute(enabled=True, destination="/archive"),
+    )
+    win, _, _ = _make_window(settings=s)
+    assert win._raw_bar.enabled is True
+    assert win._raw_bar.to_route().destination == "/archive"
+    assert win._video_bar.enabled is False
+
+
+def test_completion_text_shows_stream_breakdown():
+    config = ImportConfig(
+        Path("/main"), "{original}", False, raw_destination=Path("/archive")
+    )
+    result = ImportResult(
+        succeeded=[Path("/src/A.JPG"), Path("/src/B.CR2")], total_bytes=1024
+    )
+    _, body = _build_completion_text(result, config)
+    assert "1 standard → /main" in body
+    assert "1 RAW → /archive" in body
+
+
+def test_completion_text_no_breakdown_without_overrides():
+    config = ImportConfig(Path("/main"), "{original}", False)
+    result = ImportResult(succeeded=[Path("/src/A.JPG")], total_bytes=1024)
+    _, body = _build_completion_text(result, config)
+    assert "→" not in body
+
+
 # ===== shutdown =====
 
 def test_shutdown_propagates_to_thumbnailer():

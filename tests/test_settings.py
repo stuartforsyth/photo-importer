@@ -5,7 +5,7 @@ import json
 import pytest
 
 from photo_importer import settings as settings_mod
-from photo_importer.settings import AppSettings, load, save
+from photo_importer.settings import AppSettings, StreamRoute, load, save
 
 
 @pytest.fixture
@@ -105,3 +105,47 @@ def test_overwrite_existing_config(config_path):
     s = load()
     assert s.destination == "/v2"
     assert s.move_mode is True
+
+
+# ----- stream routes (RAW / Video) -----
+
+def test_stream_routes_default_to_disabled():
+    defaults = AppSettings()
+    assert defaults.raw == StreamRoute()
+    assert defaults.video == StreamRoute()
+    assert defaults.raw.enabled is False
+    assert defaults.video.enabled is False
+
+
+def test_stream_routes_roundtrip(config_path):
+    original = AppSettings(
+        destination="/photos",
+        raw=StreamRoute(enabled=True, destination="/archive/raw"),
+        video=StreamRoute(enabled=True, destination="/media/video"),
+    )
+    save(original)
+    assert load() == original
+
+
+def test_load_backward_compat_without_stream_routes(config_path):
+    # A settings file that predates this feature must still load, with both
+    # streams defaulting to disabled.
+    config_path.write_text(json.dumps({
+        "destination": "/x",
+        "pattern": "{original}",
+        "move_mode": True,
+    }))
+    s = load()
+    assert s.raw == StreamRoute()
+    assert s.video == StreamRoute()
+
+
+def test_load_malformed_stream_route_falls_back_to_default(config_path):
+    config_path.write_text(json.dumps({
+        "destination": "/x",
+        "raw": "not-an-object",
+        "video": {"enabled": True},  # partial: destination defaults to ""
+    }))
+    s = load()
+    assert s.raw == StreamRoute()
+    assert s.video == StreamRoute(enabled=True, destination="")

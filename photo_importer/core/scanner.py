@@ -7,12 +7,17 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
-PHOTO_EXTENSIONS: frozenset[str] = frozenset({
-    ".jpg", ".jpeg", ".tif", ".tiff", ".png",
+RAW_EXTENSIONS: frozenset[str] = frozenset({
     ".cr2", ".cr3", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng",
     ".orf", ".rw2", ".pef", ".raf", ".rwl", ".mrw",
     ".3fr", ".fff", ".x3f", ".erf",
 })
+
+STANDARD_EXTENSIONS: frozenset[str] = frozenset({
+    ".jpg", ".jpeg", ".tif", ".tiff", ".png",
+})
+
+PHOTO_EXTENSIONS: frozenset[str] = RAW_EXTENSIONS | STANDARD_EXTENSIONS
 
 VIDEO_EXTENSIONS: frozenset[str] = frozenset({
     ".mp4", ".mov", ".mts", ".m2ts", ".avi", ".mxf",
@@ -23,6 +28,10 @@ SUPPORTED_EXTENSIONS: frozenset[str] = PHOTO_EXTENSIONS | VIDEO_EXTENSIONS
 
 def is_video(path: Path) -> bool:
     return path.suffix.lower() in VIDEO_EXTENSIONS
+
+
+def is_raw(path: Path) -> bool:
+    return path.suffix.lower() in RAW_EXTENSIONS
 
 
 def scan(source: Path) -> list[Path]:

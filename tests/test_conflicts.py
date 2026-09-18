@@ -97,6 +97,114 @@ def test_build_plan_intra_batch_dedup_is_independent_of_filesystem(tmp_path):
     assert plan[1].exists is False
 
 
+# ----- per-stream routing (RAW / Video) -----
+
+def _routed_config(
+    dst: Path,
+    *,
+    raw_dst: Path | None = None,
+    video_dst: Path | None = None,
+    pattern: str = "{original}",
+) -> ImportConfig:
+    return ImportConfig(
+        destination=dst,
+        pattern=pattern,
+        move_mode=False,
+        raw_destination=raw_dst,
+        video_destination=video_dst,
+    )
+
+
+def test_build_plan_routes_raw_to_raw_destination(tmp_path):
+    main = tmp_path / "main"
+    archive = tmp_path / "archive"
+    plan = build_plan(
+        [_photo("A.JPG"), _photo("B.CR2")],
+        _routed_config(main, raw_dst=archive),
+    )
+    assert plan[0].dest == main / "A.JPG"       # standard → main
+    assert plan[1].dest == archive / "B.CR2"    # raw → archive
+
+
+def test_build_plan_routes_video_to_video_destination(tmp_path):
+    main = tmp_path / "main"
+    media = tmp_path / "media"
+    plan = build_plan(
+        [_photo("A.JPG"), _photo("C.MP4")],
+        _routed_config(main, video_dst=media),
+    )
+    assert plan[0].dest == main / "A.JPG"
+    assert plan[1].dest == media / "C.MP4"
+
+
+def test_build_plan_raw_falls_back_to_main_when_no_raw_destination(tmp_path):
+    plan = build_plan([_photo("B.CR2")], _routed_config(tmp_path))
+    assert plan[0].dest == tmp_path / "B.CR2"
+
+
+def test_build_plan_video_never_routed_as_raw(tmp_path):
+    # Video separation off but RAW on: a video file must go to main, not raw.
+    main = tmp_path / "main"
+    archive = tmp_path / "archive"
+    plan = build_plan([_photo("C.MP4")], _routed_config(main, raw_dst=archive))
+    assert plan[0].dest == main / "C.MP4"
+
+
+def test_build_plan_raw_uses_main_pattern_under_its_own_root(tmp_path):
+    # RAW inherits the main rename pattern (incl. sub-folders); only the root
+    # differs.
+    photo = PhotoFile(
+        path=Path("/src/B.CR2"),
+        metadata=PhotoMetadata(capture_dt=datetime(2024, 5, 31)),
+    )
+    main = tmp_path / "main"
+    archive = tmp_path / "archive"
+    plan = build_plan(
+        [photo],
+        _routed_config(main, raw_dst=archive, pattern="{year}/{month}/{original}"),
+    )
+    assert plan[0].dest == archive / "2024" / "05" / "B.CR2"
+
+
+def test_build_plan_sequence_is_per_stream_contiguous(tmp_path):
+    main = tmp_path / "main"
+    archive = tmp_path / "archive"
+    photos = [
+        _photo("A.JPG"), _photo("B.CR2"), _photo("C.JPG"), _photo("D.CR2")
+    ]
+    plan = build_plan(
+        photos, _routed_config(main, raw_dst=archive, pattern="{sequence}")
+    )
+    # Standard stream: A, C → 0001, 0002 in main
+    assert plan[0].dest == main / "0001.JPG"
+    assert plan[2].dest == main / "0002.JPG"
+    # RAW stream: B, D → 0001, 0002 in archive (independent counter)
+    assert plan[1].dest == archive / "0001.CR2"
+    assert plan[3].dest == archive / "0002.CR2"
+
+
+def test_build_plan_video_shares_main_counter_when_not_separated(tmp_path):
+    photos = [_photo("A.JPG"), _photo("C.MP4"), _photo("D.JPG")]
+    plan = build_plan(photos, _routed_config(tmp_path, pattern="{sequence}"))
+    # All land in main, so the counter is continuous across photo + video.
+    assert plan[0].dest == tmp_path / "0001.JPG"
+    assert plan[1].dest == tmp_path / "0002.MP4"
+    assert plan[2].dest == tmp_path / "0003.JPG"
+
+
+def test_build_plan_detects_conflicts_in_raw_destination(tmp_path):
+    main = tmp_path / "main"
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "B.CR2").write_bytes(b"x")
+    plan = build_plan(
+        [_photo("A.JPG"), _photo("B.CR2")],
+        _routed_config(main, raw_dst=archive),
+    )
+    assert plan[0].exists is False   # main/A.JPG absent
+    assert plan[1].exists is True    # archive/B.CR2 present
+
+
 # ----- conflicts -----
 
 def test_conflicts_returns_only_existing_entries(tmp_path):
