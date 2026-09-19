@@ -14,6 +14,18 @@ A GTK4/libadwaita desktop application for Linux (Fedora) that imports photos, RA
 - Optional SSD ejection via `udisksctl power-off`
 - Settings persisted to `~/.config/photo-importer/settings.json`
 
+## Screenshots
+
+Ready to import: thumbnail grid with a selection, destination, rename pattern with live preview, and Copy/Move.
+
+![Photo Importer main window with 23 of 30 photos selected](docs/screenshots/main.png)
+
+Large imports stay responsive: the grid appears immediately while a status bar tracks files found, details read, and thumbnails generated. Import unlocks once details have loaded.
+
+![Photo Importer loading a large import, with a live progress bar](docs/screenshots/loading.png)
+
+*The sample photos are generated images, not real shots.*
+
 ## Requirements
 
 - Python 3.12+
