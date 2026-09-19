@@ -172,3 +172,24 @@ def test_scan_logs_warning_on_permission_error(tmp_path, caplog):
         assert any("skipping" in r.message for r in caplog.records)
     finally:
         (tmp_path / "locked").chmod(0o755)
+
+
+# ----- live progress -----
+
+def test_scan_reports_found_counts(tmp_path):
+    for i in range(60):
+        (tmp_path / f"IMG_{i:03d}.jpg").write_bytes(b"x")
+    (tmp_path / "notes.txt").write_bytes(b"x")
+    seen: list[int] = []
+
+    results = scan(tmp_path, seen.append)
+
+    assert len(results) == 60
+    assert seen == sorted(seen)          # monotonic
+    assert seen[-1] == 60                # always ends on the final total
+    assert len(seen) >= 3                # periodic, not just at the end
+
+
+def test_scan_without_callback_still_works(tmp_path):
+    (tmp_path / "a.jpg").write_bytes(b"x")
+    assert scan(tmp_path) == [tmp_path / "a.jpg"]

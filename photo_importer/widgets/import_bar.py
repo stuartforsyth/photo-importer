@@ -30,6 +30,7 @@ class ImportBar(Adw.PreferencesGroup):
         self._destination_set = False
         self._pattern_set = False
         self._streams_ready = True
+        self._details_ready = True
         self._importing = False
 
         # Mode page: linked Copy / Move toggle pair.
@@ -94,6 +95,12 @@ class ImportBar(Adw.PreferencesGroup):
         self._streams_ready = bool(ready)
         self._refresh_button()
 
+    def set_details_ready(self, ready: bool) -> None:
+        """Gate on file details (EXIF) having finished loading in the
+        background — the rename pattern needs them to build correct paths."""
+        self._details_ready = bool(ready)
+        self._refresh_button()
+
     @property
     def move_mode(self) -> bool:
         return self._move_btn.get_active()
@@ -137,6 +144,7 @@ class ImportBar(Adw.PreferencesGroup):
             and self._destination_set
             and self._pattern_set
             and self._streams_ready
+            and self._details_ready
             and not self._importing
         )
         self._import_btn.set_sensitive(ready)

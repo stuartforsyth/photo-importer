@@ -280,3 +280,141 @@ def test_request_after_shutdown_is_noop():
     photo = _photo(Path("/tmp/whatever.jpg"))
     th.request(photo, lambda p, pb: None)
     assert photo.thumb_state == "pending"
+
+
+# ----- speed: JPEG draft decode + cancellation -----
+
+def test_large_jpeg_is_decoded_at_reduced_size(tmp_path, monkeypatch):
+    p = _make_jpeg(tmp_path, size=(4000, 3000))
+    seen: list[tuple[int, int]] = []
+    real_fit = thumbnailer.ImageOps.fit
+
+    def spy(img, size, *a, **k):
+        seen.append(img.size)
+        return real_fit(img, size, *a, **k)
+
+    monkeypatch.setattr(thumbnailer.ImageOps, "fit", spy)
+    pixbuf = thumbnailer._generate(p)
+
+    assert (pixbuf.get_width(), pixbuf.get_height()) == THUMB_SIZE
+    # DCT scaling means we never decode the full 4000x3000 frame.
+    assert seen[0][0] < 4000
+
+
+def test_cancel_pending_drops_queued_work(tmp_path, monkeypatch):
+    import threading
+
+    release = threading.Event()
+    started: list[Path] = []
+
+    def slow_generate(path):
+        started.append(path)
+        release.wait(5)
+        raise RuntimeError("not needed")
+
+    monkeypatch.setattr(thumbnailer, "_generate", slow_generate)
+    th = Thumbnailer()
+    try:
+        photos = [_photo(tmp_path / f"{i}.jpg") for i in range(60)]
+        for photo in photos:
+            th.request(photo, lambda p, pb: None)
+        _spin_until(lambda: len(started) >= thumbnailer._MAX_WORKERS)
+
+        th.cancel_pending()
+        release.set()
+        _spin_until(lambda: False, timeout=0.3)
+
+        # Only the jobs already running when we cancelled ever started.
+        assert len(started) == thumbnailer._MAX_WORKERS
+    finally:
+        release.set()
+        th.shutdown()
+
+
+# ----- quick EXIF-thumbnail preview -----
+
+def test_orientation_table_covers_all_exif_rotations():
+    assert set(thumbnailer._ORIENTATION_OPS) == {2, 3, 4, 5, 6, 7, 8}
+
+
+def test_quick_preview_uses_embedded_exif_thumbnail(tmp_path, monkeypatch):
+    import io as _io
+
+    buf = _io.BytesIO()
+    Image.new("RGB", (160, 120), "blue").save(buf, format="JPEG")
+    p = tmp_path / "IMG.jpg"
+    p.write_bytes(b"\xff\xd8" + b"\0" * 1000)   # content irrelevant: exifread is stubbed
+
+    orientation = types.SimpleNamespace(values=[6])
+    monkeypatch.setattr(
+        thumbnailer.exifread,
+        "process_file",
+        lambda *_a, **_k: {"JPEGThumbnail": buf.getvalue(), "Image Orientation": orientation},
+    )
+    pixbuf = thumbnailer._quick_preview(p)
+    assert (pixbuf.get_width(), pixbuf.get_height()) == THUMB_SIZE
+
+
+def test_quick_preview_returns_none_without_embedded_thumbnail(tmp_path):
+    p = _make_jpeg(tmp_path)          # PIL-written JPEG has no EXIF thumbnail
+    assert thumbnailer._quick_preview(p) is None
+
+
+def test_preview_arrives_before_full_thumbnail_and_never_after(tmp_path, monkeypatch):
+    import threading
+
+    gate = threading.Event()
+    preview_px = object()
+    monkeypatch.setattr(thumbnailer, "_quick_preview", lambda _p: preview_px)
+
+    def slow_full(_p):
+        gate.wait(5)
+        return "full"
+
+    monkeypatch.setattr(thumbnailer, "_generate", slow_full)
+    th = Thumbnailer()
+    try:
+        photo = _photo(tmp_path / "a.jpg")
+        events: list[str] = []
+        th.request(
+            photo,
+            lambda p, pb: events.append("full"),
+            lambda p, pb: events.append("preview"),
+        )
+        assert _spin_until(lambda: "preview" in events)
+        assert events == ["preview"]          # preview shown while full still decoding
+        gate.set()
+        assert _spin_until(lambda: "full" in events)
+        assert events == ["preview", "full"]
+    finally:
+        gate.set()
+        th.shutdown()
+
+
+def test_late_preview_never_replaces_full_thumbnail(tmp_path, monkeypatch):
+    import threading
+
+    gate = threading.Event()
+
+    def slow_preview(_p):
+        gate.wait(5)
+        return object()
+
+    monkeypatch.setattr(thumbnailer, "_quick_preview", slow_preview)
+    monkeypatch.setattr(thumbnailer, "_generate", lambda _p: "full")
+    th = Thumbnailer()
+    try:
+        photo = _photo(tmp_path / "a.jpg")
+        events: list[str] = []
+        th.request(
+            photo,
+            lambda p, pb: events.append("full"),
+            lambda p, pb: events.append("preview"),
+        )
+        assert _spin_until(lambda: "full" in events)
+        gate.set()
+        _spin_until(lambda: False, timeout=0.3)
+        assert events == ["full"]
+    finally:
+        gate.set()
+        th.shutdown()

@@ -4,7 +4,7 @@ A GTK4/libadwaita desktop application for Linux (Fedora) that imports photos, RA
 
 ## Features
 
-- Thumbnail grid with multi-select (photos + RAW; video files show a placeholder)
+- Thumbnail grid with multi-select (photos + RAW; video files show a placeholder). Big imports stay responsive: the grid appears at once, a status bar shows files found / details / thumbnails progress, and thumbnails appear instantly as low-res previews before sharpening
 - EXIF-driven rename patterns with live preview (`{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}`, `{original}`, `{sequence}`); `/` in the pattern creates sub-folders
 - RAW dates/camera model recovered through LibRaw for formats exifread can't read (Fujifilm RAF, Canon CR3)
 - Optional separate destination folders for RAW and for video, each using the main rename pattern and its own `{sequence}` counter

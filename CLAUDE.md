@@ -60,6 +60,8 @@ photo_importer/
 
 **Async thumbnails**: Thumbnail generation runs in a `concurrent.futures.ThreadPoolExecutor`. Results are posted back to the GTK main loop via `GLib.idle_add(callback, pixbuf)`. Never update `Gio.ListStore` or GTK widgets directly from a worker thread.
 
+**Streaming scan** (`window._start_scan`): the walk reports live counts, then the grid is shown immediately with empty metadata. EXIF is read in a parallel worker pool posted back in batches (`_on_metadata_batch`) and thumbnails start at once; the import button is gated until details finish. Every result carries a `_scan_gen` token so a superseded scan is ignored. Thumbnails show an instant EXIF-thumbnail preview (`_quick_preview`, ~100KB read) then upgrade to a full JPEG-draft decode; pending work is cancelled on a new scan and when an import starts. Fujifilm RAF metadata is read straight from its embedded JPEG (~60x faster than LibRaw).
+
 **RAW thumbnails**: Prefer `rawpy.imread(path).extract_thumb()` which extracts the camera-embedded JPEG — far faster than full demosaic. Fall back to a scaled full decode only if no embedded thumb exists.
 
 **GridView model**: Use `Gtk.MultiSelection` wrapping a `Gio.ListStore` of `PhotoFile` objects. The `Gtk.GridView` factory binds `GdkPixbuf` thumbnails to `Gtk.Picture` widgets. This gives virtual scrolling for free.

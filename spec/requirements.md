@@ -119,6 +119,12 @@
 - **FR-61** The Import button SHALL be disabled while any enabled stream lacks a destination.
 - **FR-62** Each stream route (enabled flag, destination) SHALL be persisted to `~/.config/photo-importer/settings.json` between sessions. Loading a settings file that predates this feature SHALL succeed with both streams defaulting to disabled.
 
+### 1.13 Large-Import Responsiveness
+- **FR-63** The file grid SHALL be shown as soon as the folder walk finishes, without waiting for metadata or thumbnails.
+- **FR-64** While scanning, reading details, or generating thumbnails, the UI SHALL show live progress (files found, details read / total, thumbnails done / total).
+- **FR-65** Import SHALL be disabled until file details have finished loading, so rename patterns never resolve against incomplete metadata.
+- **FR-66** Thumbnails SHOULD first appear from the embedded EXIF thumbnail (low-res) and be replaced by a full decode; pending thumbnail work SHALL be cancelled when a new source is chosen or an import starts.
+
 ---
 
 ## 2. Non-Functional Requirements

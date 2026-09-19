@@ -72,9 +72,10 @@ class PhotoGrid(Gtk.Box):
     # ----- public API -----
 
     def load(self, photos: Iterable[PhotoFile]) -> None:
-        self._store.remove_all()
-        for photo in photos:
-            self._store.append(PhotoFileItem(photo))
+        # One splice = one items-changed signal, instead of one per photo
+        # (thousands of signals stall the UI on big imports).
+        items = [PhotoFileItem(photo) for photo in photos]
+        self._store.splice(0, self._store.get_n_items(), items)
 
     def refresh_photo(self, photo: PhotoFile) -> None:
         """Repaint the tile showing ``photo`` (e.g. once its thumbnail loads).

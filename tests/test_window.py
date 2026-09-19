@@ -50,8 +50,11 @@ class _FakeThumbnailer:
         self.requests: list[PhotoFile] = []
         self.shutdown_called = False
 
-    def request(self, photo, callback) -> None:
+    def request(self, photo, callback, on_preview=None) -> None:
         self.requests.append(photo)
+
+    def cancel_pending(self) -> None:
+        self.cancelled = getattr(self, "cancelled", 0) + 1
 
     def shutdown(self) -> None:
         self.shutdown_called = True
@@ -86,7 +89,7 @@ def _make_window(
         application=None,
         settings=settings or settings_mod.AppSettings(),
         thumbnailer=thumb,
-        scanner_fn=lambda _src: paths,
+        scanner_fn=lambda _src, _on_found=None: paths,
         metadata_fn=lambda p: photo_by_path[p].metadata if p in photo_by_path else PhotoMetadata(),
         importer_fn=importer_fn or (lambda plan, cfg, cb: ImportResult()),
         eject_fn=eject_fn or (lambda p: (True, "")),
@@ -579,3 +582,113 @@ def test_shutdown_propagates_to_thumbnailer():
     win, thumb, _ = _make_window()
     win.shutdown()
     assert thumb.shutdown_called is True
+
+
+# ===== streaming scan: grid first, details + thumbnails behind =====
+
+def _staged_window(n=3):
+    s = settings_mod.AppSettings(destination="/dest", pattern="{original}")
+    win, thumb, _ = _make_window(settings=s)
+    photos = [_photo(f"IMG_{i}.JPG") for i in range(n)]
+    win._scan_gen += 1
+    win._on_scan_complete(photos, win._scan_gen, True)
+    return win, thumb, photos
+
+
+def test_grid_appears_before_metadata_loads():
+    win, thumb, photos = _staged_window()
+    assert win._state is WindowState.SCANNED
+    assert len(thumb.requests) == 3           # thumbnails already requested
+    assert win._scan_status.get_visible()
+    assert "3 files found" in win._scan_status.text
+    assert "reading details 0 / 3" in win._scan_status.text
+
+
+def test_import_blocked_until_details_finish():
+    win, _, photos = _staged_window()
+    win._photo_grid.select_all()
+    assert win._state is not WindowState.READY_TO_IMPORT
+    assert win._import_bar._import_btn.get_sensitive() is False
+
+    win._on_metadata_batch([(p, PhotoMetadata()) for p in photos], win._scan_gen)
+    assert win._state is WindowState.READY_TO_IMPORT
+    assert win._import_bar._import_btn.get_sensitive() is True
+
+
+def test_metadata_batch_updates_photos_and_progress():
+    win, _, photos = _staged_window()
+    dt = datetime(2026, 1, 2, 3, 4, 5)
+    win._on_metadata_batch([(photos[0], PhotoMetadata(capture_dt=dt))], win._scan_gen)
+    assert photos[0].metadata.capture_dt == dt
+    assert "reading details 1 / 3" in win._scan_status.text
+
+
+def test_status_hides_when_details_and_thumbnails_done():
+    win, _, photos = _staged_window(2)
+    win._on_metadata_batch([(p, PhotoMetadata()) for p in photos], win._scan_gen)
+    assert win._scan_status.get_visible()     # thumbnails still pending
+    for p in photos:
+        win._on_thumb_ready(p, None, win._scan_gen)
+    assert not win._scan_status.get_visible()
+
+
+def test_progress_fraction_counts_details_and_thumbnails():
+    win, _, photos = _staged_window(2)       # 2 details + 2 thumbs = 4 units
+    win._on_metadata_batch([(photos[0], PhotoMetadata())], win._scan_gen)
+    win._on_thumb_ready(photos[0], None, win._scan_gen)
+    assert win._scan_status.fraction == pytest.approx(0.5)
+
+
+def test_stale_scan_results_are_ignored():
+    win, _, photos = _staged_window()
+    stale = win._scan_gen
+    win._begin_generation()                   # user picked another source
+    win._on_metadata_batch([(photos[0], PhotoMetadata(camera_model="X"))], stale)
+    win._on_thumb_ready(photos[0], None, stale)
+    win._on_scan_complete([_photo("OLD.JPG")], stale, True)
+    assert photos[0].metadata.camera_model is None
+    assert win._thumb_done == 0
+    assert win._photos == photos              # untouched by the stale completion
+
+
+def test_new_scan_cancels_pending_thumbnails():
+    win, thumb, _ = _make_window()
+    win._on_source_selected(win._source_bar, "/media/ssd")
+    assert thumb.cancelled >= 1
+
+
+def test_scan_progress_message_shows_live_count():
+    win, _, _ = _make_window()
+    win._on_scan_found(1234, win._scan_gen)
+    assert "1,234 files found" in win._scan_status.text
+    assert win._scan_status.get_visible()
+
+
+def test_metadata_worker_reads_every_photo_and_survives_failures():
+    photos = [_photo(f"IMG_{i}.JPG") for i in range(30)]
+    calls: list[Path] = []
+    win, _, _ = _make_window()
+
+    def flaky(path):
+        calls.append(path)
+        if path.name == "IMG_7.JPG":
+            raise OSError("unreadable")
+        return PhotoMetadata(camera_model="OK")
+
+    win._metadata_fn = flaky
+    win._scan_gen += 1
+    win._on_scan_complete(photos, win._scan_gen, True)
+    win._load_metadata(photos, win._scan_gen)
+
+    assert len(calls) == 30
+    assert win._meta_done == 30
+    assert photos[7].metadata == PhotoMetadata()
+    assert photos[8].metadata.camera_model == "OK"
+
+
+def test_starting_import_cancels_background_thumbnails():
+    win, thumb, _ = _make_window()
+    before = getattr(thumb, "cancelled", 0)
+    win._start_import([], ImportConfig(Path("/d"), "{original}", False))
+    assert thumb.cancelled == before + 1
+    assert not win._scan_status.get_visible()

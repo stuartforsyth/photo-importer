@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from enum import Enum
 from pathlib import Path
 from typing import Callable, Optional
@@ -45,6 +47,7 @@ from photo_importer.widgets.dest_bar import DestBar
 from photo_importer.widgets.import_bar import ImportBar
 from photo_importer.widgets.photo_grid import PhotoGrid
 from photo_importer.widgets.rename_bar import RenameBar
+from photo_importer.widgets.scan_status import ScanStatus
 from photo_importer.widgets.source_bar import SourceBar
 from photo_importer.widgets.stream_route_bar import StreamRouteBar
 
@@ -65,6 +68,11 @@ _MOVE_RESPONSE_MOVE = "move"
 _COMPLETE_RESPONSE_DONE = "done"
 _COMPLETE_RESPONSE_EJECT = "eject"
 
+# EXIF reads are mostly waiting on the drive, so a small pool overlaps them.
+_METADATA_WORKERS = 8
+_METADATA_BATCH_SIZE = 25
+_METADATA_BATCH_SECONDS = 0.1
+
 
 class MainWindow(Adw.ApplicationWindow):
     """Top-level window: composes widgets, drives the state machine.
@@ -82,7 +90,7 @@ class MainWindow(Adw.ApplicationWindow):
         settings: Optional[settings_mod.AppSettings] = None,
         *,
         thumbnailer: Optional[Thumbnailer] = None,
-        scanner_fn: Callable[[Path], list[Path]] = scanner_mod.scan,
+        scanner_fn: Callable[..., list[Path]] = scanner_mod.scan,
         metadata_fn: Callable[[Path], PhotoMetadata] = metadata_mod.extract,
         importer_fn: Callable = importer_mod.run_import,
         eject_fn: Callable[[Path], tuple[bool, str]] = ejector_mod.eject,
@@ -114,6 +122,14 @@ class MainWindow(Adw.ApplicationWindow):
 
         self._state = WindowState.IDLE
         self._photos: list[PhotoFile] = []
+
+        # Background loading progress. ``_scan_gen`` invalidates results from a
+        # superseded scan (user picked another source, or reset).
+        self._scan_gen = 0
+        self._meta_done = 0
+        self._meta_total = 0
+        self._thumb_done = 0
+        self._thumb_total = 0
 
         # Working destination for the current session. Seeded from the last
         # imported folder but only written back to persisted settings once an
@@ -192,6 +208,7 @@ class MainWindow(Adw.ApplicationWindow):
         toolbar.append(self._select_all_btn)
         toolbar.append(self._select_none_btn)
 
+        self._scan_status = ScanStatus()
         self._photo_grid.set_vexpand(True)
         grid_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         grid_area.set_margin_top(12)
@@ -201,6 +218,7 @@ class MainWindow(Adw.ApplicationWindow):
         grid_area.set_hexpand(True)
         grid_area.set_vexpand(True)
         grid_area.append(toolbar)
+        grid_area.append(self._scan_status)
         grid_area.append(self._photo_grid)
 
         body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
@@ -278,40 +296,168 @@ class MainWindow(Adw.ApplicationWindow):
         self._start_scan(Path(path_str))
 
     def _start_scan(self, source: Path) -> None:
+        gen = self._begin_generation()
+        self._photos = []
+        self._photo_grid.load([])
+        self._rename_bar.set_sample(None)
+        self._update_selection_label()
+        self._scan_status.show_indeterminate("Scanning for files…")
+
+        def on_found(count: int) -> None:
+            self._post_to_main(self._on_scan_found, count, gen)
+
         def worker() -> None:
-            paths = self._scanner_fn(source)
-            photos: list[PhotoFile] = []
-            for path in paths:
-                is_video = scanner_mod.is_video(path)
-                meta = self._metadata_fn(path)
-                photos.append(PhotoFile(path=path, metadata=meta, is_video=is_video))
-            self._post_to_main(self._on_scan_complete, photos)
+            paths = self._scanner_fn(source, on_found)
+            # Show the grid straight away with empty metadata; EXIF and
+            # thumbnails fill in behind it. Reading every file's details up
+            # front is what used to make big imports look frozen.
+            photos = [
+                PhotoFile(
+                    path=path,
+                    metadata=PhotoMetadata(),
+                    is_video=scanner_mod.is_video(path),
+                )
+                for path in paths
+            ]
+            self._post_to_main(self._on_scan_complete, photos, gen, True)
+            self._load_metadata(photos, gen)
 
         self._run_in_thread(worker)
 
-    def _on_scan_complete(self, photos: list[PhotoFile]) -> bool:
+    def _begin_generation(self) -> int:
+        """Invalidate any in-flight scan and clear progress counters."""
+        self._scan_gen += 1
+        self._thumbnailer.cancel_pending()
+        self._meta_done = self._meta_total = 0
+        self._thumb_done = self._thumb_total = 0
+        self._import_bar.set_details_ready(True)
+        return self._scan_gen
+
+    def _on_scan_found(self, count: int, gen: int) -> bool:
+        if gen == self._scan_gen:
+            self._scan_status.show_indeterminate(f"Scanning… {count:,} files found")
+        return False
+
+    def _on_scan_complete(
+        self,
+        photos: list[PhotoFile],
+        gen: Optional[int] = None,
+        load_details: bool = False,
+    ) -> bool:
+        if gen is not None and gen != self._scan_gen:
+            return False  # a newer scan superseded this one
         self._photos = photos
         self._photo_grid.load(photos)
-        # Kick off thumbnail generation; results land via GLib.idle_add in the
-        # thumbnailer, which mutates photo.thumbnail. We refresh the grid by
-        # re-binding through the factory; for now just request and rely on the
-        # GridView noticing changes via list_item rebind on scroll.
+
+        # Thumbnails start immediately, top of the grid first; results land via
+        # GLib.idle_add in the thumbnailer.
+        def on_thumb(photo: PhotoFile, pixbuf) -> None:
+            self._on_thumb_ready(photo, pixbuf, gen)
+
+        def on_preview(photo: PhotoFile, pixbuf) -> None:
+            self._on_preview_ready(photo, pixbuf, gen)
+
         for photo in photos:
-            self._thumbnailer.request(photo, self._on_thumb_ready)
+            self._thumbnailer.request(photo, on_thumb, on_preview)
+        self._thumb_done = 0
+        self._thumb_total = sum(1 for p in photos if not p.is_video)
+        if load_details:
+            self._meta_done = 0
+            self._meta_total = sum(1 for p in photos if not p.is_video)
 
         # First scanned photo seeds the rename preview.
         self._rename_bar.set_sample(photos[0] if photos else None)
         self._transition(WindowState.SCANNED)
         self._update_selection_label()
+        self._update_progress()
         self._refresh_ready_state()
         return False  # for GLib.idle_add: fire once
 
-    def _on_thumb_ready(self, photo: PhotoFile, pixbuf) -> None:
+    def _load_metadata(self, photos: list[PhotoFile], gen: int) -> None:
+        """Worker-thread side: read EXIF in parallel, posting results in
+        batches so the main loop isn't flooded."""
+        todo = [p for p in photos if not p.is_video]
+        if not todo:
+            return
+        batch: list[tuple[PhotoFile, PhotoMetadata]] = []
+        last_post = time.monotonic()
+        with ThreadPoolExecutor(max_workers=_METADATA_WORKERS) as pool:
+            futures = {pool.submit(self._metadata_fn, p.path): p for p in todo}
+            for future in as_completed(futures):
+                if gen != self._scan_gen:
+                    for f in futures:
+                        f.cancel()
+                    return
+                try:
+                    meta = future.result()
+                except Exception as err:  # noqa: BLE001 — one bad file mustn't stall the rest
+                    logger.warning("metadata failed for %s: %s", futures[future].path, err)
+                    meta = PhotoMetadata()
+                batch.append((futures[future], meta))
+                now = time.monotonic()
+                if (
+                    len(batch) >= _METADATA_BATCH_SIZE
+                    or now - last_post >= _METADATA_BATCH_SECONDS
+                ):
+                    self._post_to_main(self._on_metadata_batch, batch, gen)
+                    batch, last_post = [], now
+        if batch:
+            self._post_to_main(self._on_metadata_batch, batch, gen)
+
+    def _on_metadata_batch(
+        self, batch: list[tuple[PhotoFile, PhotoMetadata]], gen: int
+    ) -> bool:
+        if gen != self._scan_gen:
+            return False
+        for photo, meta in batch:
+            photo.metadata = meta
+            self._photo_grid.refresh_photo(photo)
+        self._meta_done += len(batch)
+        if self._meta_done >= self._meta_total and self._photos:
+            # Details are complete: refresh the preview with real EXIF.
+            self._rename_bar.set_sample(self._photos[0])
+        self._update_progress()
+        self._refresh_ready_state()
+        return False
+
+    def _update_progress(self) -> None:
+        """Single place that renders the status strip and the import gate."""
+        details_pending = self._meta_done < self._meta_total
+        thumbs_pending = self._thumb_done < self._thumb_total
+        self._import_bar.set_details_ready(not details_pending)
+
+        if not details_pending and not thumbs_pending:
+            self._scan_status.hide_status()
+            return
+
+        parts = [f"{len(self._photos):,} files found"]
+        if details_pending:
+            parts.append(f"reading details {self._meta_done:,} / {self._meta_total:,}")
+        if thumbs_pending:
+            parts.append(f"thumbnails {self._thumb_done:,} / {self._thumb_total:,}")
+        total = self._meta_total + self._thumb_total
+        done = self._meta_done + self._thumb_done
+        self._scan_status.show_progress(" · ".join(parts), done / total if total else 0.0)
+
+    def _on_preview_ready(self, photo: PhotoFile, pixbuf, gen: Optional[int] = None) -> None:
+        """Quick low-res thumbnail; the full one replaces it later. Not counted
+        towards progress."""
+        if gen is not None and gen != self._scan_gen:
+            return
+        if pixbuf is not None and photo.thumbnail is None:
+            photo.thumbnail = pixbuf
+            self._photo_grid.refresh_photo(photo)
+
+    def _on_thumb_ready(self, photo: PhotoFile, pixbuf, gen: Optional[int] = None) -> None:
+        if gen is not None and gen != self._scan_gen:
+            return
         if pixbuf is not None:
             photo.thumbnail = pixbuf
             # Repaint the on-screen tile immediately; off-screen tiles read the
             # new thumbnail on their next bind.
             self._photo_grid.refresh_photo(photo)
+        self._thumb_done += 1
+        self._update_progress()
 
     # ===== destination / pattern / move mode =====
 
@@ -364,8 +510,10 @@ class MainWindow(Adw.ApplicationWindow):
         has_dest = bool(self._destination)
         has_pattern = bool(self._settings.pattern)
         streams_ok = self._streams_ready()
+        details_ok = self._meta_done >= self._meta_total
         if (
             selected
+            and details_ok
             and has_dest
             and has_pattern
             and streams_ok
@@ -543,6 +691,10 @@ class MainWindow(Adw.ApplicationWindow):
     # ===== import thread =====
 
     def _start_import(self, plan: list[PlannedFile], config: ImportConfig) -> None:
+        # Don't let background thumbnail sharpening compete with the copy for
+        # the drive's bandwidth.
+        self._thumbnailer.cancel_pending()
+        self._scan_status.hide_status()
         self._transition(WindowState.IMPORTING)
         self._import_bar.start_progress(total=len(plan))
 
@@ -613,6 +765,8 @@ class MainWindow(Adw.ApplicationWindow):
         dialog.present(self)
 
     def _reset_to_idle(self) -> None:
+        self._begin_generation()
+        self._scan_status.hide_status()
         self._photos = []
         self._photo_grid.load([])
         self._source_bar.set_path(None)
@@ -623,6 +777,7 @@ class MainWindow(Adw.ApplicationWindow):
     # ===== shutdown =====
 
     def shutdown(self) -> None:
+        self._scan_gen += 1  # stops the metadata worker
         self._thumbnailer.shutdown()
 
 

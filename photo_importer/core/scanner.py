@@ -3,8 +3,11 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import Callable
 
 logger = logging.getLogger(__name__)
+
+_FOUND_REPORT_EVERY = 25
 
 
 RAW_EXTENSIONS: frozenset[str] = frozenset({
@@ -34,7 +37,11 @@ def is_raw(path: Path) -> bool:
     return path.suffix.lower() in RAW_EXTENSIONS
 
 
-def scan(source: Path) -> list[Path]:
+def scan(
+    source: Path, on_found: Callable[[int], None] | None = None
+) -> list[Path]:
+    """Recursively list supported files. ``on_found(count)`` is called
+    periodically during the walk so callers can show live progress."""
     if not source.is_dir():
         return []
 
@@ -47,5 +54,10 @@ def scan(source: Path) -> list[Path]:
             p = Path(dirpath) / name
             if p.suffix.lower() in SUPPORTED_EXTENSIONS:
                 results.append(p.absolute())
+                if on_found is not None and len(results) % _FOUND_REPORT_EVERY == 0:
+                    on_found(len(results))
+
+    if on_found is not None:
+        on_found(len(results))
 
     return sorted(results)

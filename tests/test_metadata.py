@@ -237,3 +237,58 @@ def test_raw_metadata_feeds_rename_pattern_no_unknowns(tmp_path, monkeypatch):
     out = str(expand(pattern, photo, 1))
     assert "unknown" not in out
     assert out == "2026/03/20260305_073447_DSCF1755"
+
+
+# ----- Fujifilm RAF fast path (read embedded JPEG EXIF, skip LibRaw) -----
+
+def _make_raf(path: Path, *, dt: str, model: str, jpeg_offset: int = 512) -> None:
+    import struct
+
+    buf = io.BytesIO()
+    img = Image.new("RGB", (8, 8), "red")
+    exif = img.getexif()
+    exif[0x0110] = model
+    exif.get_ifd(0x8769)[0x9003] = dt  # DateTimeOriginal
+    img.save(buf, format="JPEG", exif=exif)
+    jpeg = buf.getvalue()
+
+    header = bytearray(160)
+    header[:15] = b"FUJIFILMCCD-RAW"
+    header[84:92] = struct.pack(">II", jpeg_offset, len(jpeg))
+    path.write_bytes(bytes(header).ljust(jpeg_offset, b"\0") + jpeg + b"\0" * 4096)
+
+
+def test_raf_metadata_read_from_embedded_jpeg_without_rawpy(tmp_path, monkeypatch):
+    p = tmp_path / "DSCF0001.RAF"
+    _make_raf(p, dt="2026:09:19 10:41:57", model="X-T5")
+
+    def _boom(_p):
+        raise AssertionError("rawpy should not be needed for a readable RAF")
+
+    monkeypatch.setattr(metadata.rawpy, "imread", _boom)
+    meta = extract(p)
+    assert meta.capture_dt == datetime(2026, 9, 19, 10, 41, 57)
+    assert meta.camera_model == "X-T5"
+
+
+def test_raf_with_bad_header_falls_back_to_rawpy(tmp_path, monkeypatch):
+    p = tmp_path / "DSCF0002.raf"
+    p.write_bytes(b"\0" * 400)  # no Fujifilm magic
+    monkeypatch.setattr(
+        metadata.rawpy, "imread", lambda _p: _FakeRaw(ts=datetime(2025, 1, 2, 3, 4, 5))
+    )
+    assert extract(p).capture_dt == datetime(2025, 1, 2, 3, 4, 5)
+
+
+def test_raf_with_out_of_range_offset_is_graceful(tmp_path, monkeypatch):
+    p = tmp_path / "DSCF0003.raf"
+    _make_raf(p, dt="2026:09:19 10:41:57", model="X-T5")
+    data = bytearray(p.read_bytes())
+    data[84:88] = (10**9).to_bytes(4, "big")  # offset far past EOF
+    p.write_bytes(bytes(data))
+
+    def _boom(_p):
+        raise Exception("libraw could not open file")
+
+    monkeypatch.setattr(metadata.rawpy, "imread", _boom)
+    assert extract(p) == PhotoMetadata()
