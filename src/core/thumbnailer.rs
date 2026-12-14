@@ -133,12 +133,14 @@ fn decode_jpeg(data: &[u8], scale_to: Option<u16>) -> Result<DynamicImage, Error
         RGB24 => DynamicImage::ImageRgb8(RgbImage::from_raw(w, h, pixels).ok_or_else(bad)?),
         L8 => DynamicImage::ImageLuma8(GrayImage::from_raw(w, h, pixels).ok_or_else(bad)?),
         L16 => {
-            let bytes = pixels.chunks_exact(2).map(|p| p[0]).collect();
+            let bytes = pixels.as_chunks::<2>().0.iter().map(|p| p[0]).collect();
             DynamicImage::ImageLuma8(GrayImage::from_raw(w, h, bytes).ok_or_else(bad)?)
         }
         CMYK32 => {
             let rgb = pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|p| {
                     let k = 255 - p[3] as u32;
                     [p[0], p[1], p[2]].map(|c| ((255 - c as u32) * k / 255) as u8)

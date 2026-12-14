@@ -6,3 +6,4 @@
 pub mod core;
 pub mod models;
 pub mod settings;
+pub mod ui;

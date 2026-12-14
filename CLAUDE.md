@@ -47,6 +47,18 @@ theme, and generates `~/.local/share/applications/io.github.photo_importer.deskt
 Search "Photo Importer" in the app grid to launch. Re-run `./install.sh` after
 moving the project folder to fix the launcher's `Exec` path.
 
+## Rust port (in progress, branch `rust-port`)
+
+A Rust rewrite (gtk4-rs + libadwaita) lives in `src/` beside the Python package and will replace it once it reaches parity. `src/core/` mirrors `photo_importer/core/` (GTK-free, unit tested); `src/ui/` is the front end, with GTK-free decisions in `ui/logic.rs`. Metadata uses `kamadak-exif` + `rawler` (no LibRaw); thumbnails use `jpeg-decoder` DCT scaling and rawler previews.
+
+```bash
+nix develop -c cargo test                       # unit + GTK end-to-end test (needs a display)
+PHOTO_SAMPLES=/path/to/samples nix develop -c cargo test   # also checks real camera files (expected.tsv)
+nix develop -c cargo run --release -- [SOURCE]  # optional folder to scan on launch
+```
+
+`PHOTO_IMPORTER_SNAPSHOT=/tmp/shot.png[:SECS]` saves a PNG of the window (dev aid). Test runs that start the app must use a throwaway `HOME`: settings live in `~/.config/photo-importer/settings.json`, shared with the Python version. Workers post results to the main loop through one `async_channel` (`ui/workers.rs::Msg`), tagged with the scan generation; never hold a `RefCell` borrow of window state across a GTK call (signals re-enter synchronously).
+
 ## Architecture
 
 ```
