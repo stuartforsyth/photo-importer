@@ -22,6 +22,10 @@ sudo dnf install python3-gobject gtk4 libadwaita python3-pip libraw-devel libjpe
 pip install rawpy Pillow exifread
 ```
 
+### NixOS
+
+The repo is on the `/data` disk shared with the Fedora install, so `.venv` is Fedora's and cannot run on NixOS. On NixOS the deps come from `flake.nix` (direnv `use flake`): `nix develop -c python -m photo_importer`, `nix develop -c python -m pytest`. The flake pins nixpkgs to the system's own revision (`nixos-version --revision`), not a channel: with a mismatched pin GTK cannot find the GPU (Vulkan) and fontconfig complains. After a NixOS upgrade, update the rev and `nix flake update`. `install.sh` falls back to `nix develop` when the venv's interpreter does not run.
+
 ## Running the App
 
 ```bash

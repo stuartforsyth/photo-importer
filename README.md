@@ -100,7 +100,7 @@ photo_importer/
 
 ## Status
 
-All implementation tasks are complete and the automated suite passes (339 tests). Remaining: TASK-17, the end-to-end manual test with real media.
+All implementation tasks are complete and the automated suite passes (361 tests). Remaining: TASK-17, the end-to-end manual test with real media.
 
 ## Supported file extensions
 
