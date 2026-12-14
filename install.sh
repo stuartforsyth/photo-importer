@@ -42,27 +42,10 @@ uninstall() {
 }
 
 install_launcher() {
-    # Pick the best launch command: the venv console script if present, then a
-    # venv module invocation, then a system-wide install on PATH, then (NixOS)
-    # the project's flake devShell. The venv is only used if its interpreter actually
-    # runs: a venv built on another distro is executable but broken on NixOS.
-    local exec_cmd venv_ok=false
-    if [[ -x "$PROJECT_DIR/.venv/bin/python" ]] \
-        && "$PROJECT_DIR/.venv/bin/python" -c 'import gi, rawpy' >/dev/null 2>&1; then
-        venv_ok=true
-    fi
-    if $venv_ok && [[ -x "$PROJECT_DIR/.venv/bin/photo-importer" ]]; then
-        exec_cmd="$PROJECT_DIR/.venv/bin/photo-importer"
-    elif $venv_ok; then
-        exec_cmd="$PROJECT_DIR/.venv/bin/python -m photo_importer"
-    elif command -v photo-importer >/dev/null 2>&1; then
-        exec_cmd="photo-importer"
-    elif command -v nix >/dev/null 2>&1 && [[ -f "$PROJECT_DIR/flake.nix" ]]; then
-        exec_cmd="env PYTHONPATH=$PROJECT_DIR $(command -v nix) develop $PROJECT_DIR -c python -m photo_importer"
-    else
-        echo "error: no way to launch the app found." >&2
-        echo "       Create the venv (python -m venv .venv && .venv/bin/pip install -e .)" >&2
-        echo "       or install the package, then re-run this script." >&2
+    # launch.sh picks the right Python environment for this OS (NixOS or Fedora).
+    local exec_cmd="$PROJECT_DIR/launch.sh"
+    if [[ ! -x "$exec_cmd" ]]; then
+        echo "error: $exec_cmd not found or not executable" >&2
         exit 1
     fi
 
@@ -86,7 +69,6 @@ Name=$APP_NAME
 GenericName=Photo Import Tool
 Comment=Import photos, RAW files, and video from an SSD
 Exec=$exec_cmd
-Path=$PROJECT_DIR
 Icon=$APP_ID
 Terminal=false
 Categories=Graphics;Photography;GTK;

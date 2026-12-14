@@ -24,12 +24,12 @@ pip install rawpy Pillow exifread
 
 ### NixOS
 
-The repo is on the `/data` disk shared with the Fedora install, so `.venv` is Fedora's and cannot run on NixOS. On NixOS the deps come from `flake.nix` (direnv `use flake`): `nix develop -c python -m photo_importer`, `nix develop -c python -m pytest`. The flake pins nixpkgs to the system's own revision (`nixos-version --revision`), not a channel: with a mismatched pin GTK cannot find the GPU (Vulkan) and fontconfig complains. After a NixOS upgrade, update the rev and `nix flake update`. `install.sh` falls back to `nix develop` when the venv's interpreter does not run.
+The repo is on the `/data` disk shared with the Fedora install, so `.venv` is Fedora's and cannot run on NixOS. On NixOS the deps come from `flake.nix` (direnv `use flake`): `nix develop -c python -m photo_importer`, `nix develop -c python -m pytest`. The flake pins nixpkgs to the system's own revision (`nixos-version --revision`), not a channel: with a mismatched pin GTK cannot find the GPU (Vulkan) and fontconfig complains. After a NixOS upgrade, update the rev and `nix flake update`. `launch.sh` is the one place that chooses between the two; run `./install.sh` once on each OS (launchers live in each OS's home).
 
 ## Running the App
 
 ```bash
-python main.py
+./launch.sh        # NixOS: flake dev shell; Fedora: .venv
 ```
 
 ### Desktop launcher
@@ -41,9 +41,8 @@ To install a clickable GNOME launcher (per-user, no sudo):
 ./install.sh --uninstall  # remove it
 ```
 
-The script derives all paths from its own location and picks a launch command
-(`.venv/bin/photo-importer` → `.venv/bin/python -m photo_importer` → system
-`photo-importer`), installs `data/io.github.photo_importer.svg` into the icon
+The script derives all paths from its own location, points the launcher at
+`launch.sh` (which picks the environment per OS), installs `data/io.github.photo_importer.svg` into the icon
 theme, and generates `~/.local/share/applications/io.github.photo_importer.desktop`.
 Search "Photo Importer" in the app grid to launch. Re-run `./install.sh` after
 moving the project folder to fix the launcher's `Exec` path.
