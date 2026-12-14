@@ -1,0 +1,16 @@
+[package]
+name = "photo-importer"
+version = "0.1.0"
+edition = "2024"
+description = "GTK4/libadwaita desktop app for importing photos, RAW files, and video from SSDs"
+license = "MIT"
+authors = ["Stuart Forsyth"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+log = "0.4"
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

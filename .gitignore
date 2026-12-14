@@ -11,3 +11,6 @@ venv/
 .claude/
 
 .direnv/
+
+# Rust
+/target/
